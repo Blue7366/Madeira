@@ -15,14 +15,23 @@
       "localizedDescription": "Windows games on iPhone and iPad. Nightly test build; source code for each build: github.com/camhoc/Madeira/releases",
       "iconURL": "https://raw.githubusercontent.com/camhoc/Madeira/main/app/Madeira/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png",
       "tintColor": "#E8772E",
-      "version": "0.2.215",
-      "buildVersion": "215",
-      "versionDate": "2026-12-17",
-      "versionDescription": "Madeira Nightly 0.2.215\nNot yet tested on a device. Please send a log with Get Help for anything that breaks.\n\nWhat's New\n- Wine Linux is back: pick it per game under Game details > Engine (download the Linux runtime first), with the Easy Anti-Cheat Linux option. Wine Linux engine by @twentyrru, using work by Zagrios\n- Rocket League: recommended settings are back\n- OpenGL: WineMetalGL is back (experimental), updated to 4.8.1, with an OpenGL picker\n- Engine: several older emulation and Vulkan fixes are back\n- EA: games bought on Steam show in the EA library; installs keep files already copied over\n- FPS counter: shows STALL when a game stops drawing\n- Files missing from recent builds are included again\n\nFull source for this build is attached.\n",
-      "downloadURL": "https://github.com/camhoc/Madeira/releases/download/0.2.215-og/Madeira.Nightly.215.og.ipa",
-      "size": 361615980,
+      "version": "0.2.216",
+      "buildVersion": "216",
+      "versionDate": "2026-12-18",
+      "versionDescription": "Madeira Nightly 0.2.216\nNot yet run on a device. Please send a log with Get Help for anything that breaks.\nFull source for this build is attached. Wine Linux engine by @twentyrru, using work by Zagrios.\n\nOn by default:\n- Game logs now upload after every run, and can be turned off in Settings > Logs > Send crash reports (MADEIRA_LOG_OUTBOX, MADEIRA_LOG_EVERY_RUN)\n- Wine Linux is the default only for the Epic Games copy of Rocket League (MADEIRA_LINUX_DEFAULT)\n- Black Ops III recommended settings (MADEIRA_BO3_LIST)\n- Fix this game offers fixes from known log patterns (MADEIRA_AUTO_FIX_LOG_RULES)\n\nOff:\n- Auto-fix by itself: nothing is applied without a tap (MADEIRA_AUTO_FIX_SELF)\n\nRecommended settings lists updated:\n- A.A.U. Black Site\n- Dawn of Defiance\n- Hollow Knight\n- Library of Ruina\n- Lunar Eclipse\n- Minecraft Dungeons\n- Project Zomboid\n- TEKKEN 8\n- White Knuckle\n",
+      "downloadURL": "https://github.com/camhoc/Madeira/releases/download/0.2.216-og/Madeira.Nightly.216.og.ipa",
+      "size": 361751285,
       "minOSVersion": "18.0",
       "versions": [
+        {
+          "version": "0.2.216",
+          "buildVersion": "216",
+          "date": "2026-12-18",
+          "localizedDescription": "Madeira Nightly 0.2.216\nNot yet run on a device. Please send a log with Get Help for anything that breaks.\nFull source for this build is attached. Wine Linux engine by @twentyrru, using work by Zagrios.\n\nOn by default:\n- Game logs now upload after every run, and can be turned off in Settings > Logs > Send crash reports (MADEIRA_LOG_OUTBOX, MADEIRA_LOG_EVERY_RUN)\n- Wine Linux is the default only for the Epic Games copy of Rocket League (MADEIRA_LINUX_DEFAULT)\n- Black Ops III recommended settings (MADEIRA_BO3_LIST)\n- Fix this game offers fixes from known log patterns (MADEIRA_AUTO_FIX_LOG_RULES)\n\nOff:\n- Auto-fix by itself: nothing is applied without a tap (MADEIRA_AUTO_FIX_SELF)\n\nRecommended settings lists updated:\n- A.A.U. Black Site\n- Dawn of Defiance\n- Hollow Knight\n- Library of Ruina\n- Lunar Eclipse\n- Minecraft Dungeons\n- Project Zomboid\n- TEKKEN 8\n- White Knuckle\n",
+          "downloadURL": "https://github.com/camhoc/Madeira/releases/download/0.2.216-og/Madeira.Nightly.216.og.ipa",
+          "size": 361751285,
+          "minOSVersion": "18.0"
+        },
         {
           "version": "0.2.215",
           "buildVersion": "215",
@@ -113,6 +122,17 @@
     }
   ],
   "news": [
+    {
+      "title": "Madeira Nightly 0.2.216",
+      "identifier": "nightly-0.2.216",
+      "caption": "Game logs now upload after every run (off switch: Settings > Logs > Send crash reports). Not yet run on a device.",
+      "date": "2026-12-18",
+      "tintColor": "#E8772E",
+      "imageURL": "https://raw.githubusercontent.com/camhoc/Madeira/main/news/news-card.png",
+      "url": "https://github.com/camhoc/Madeira/releases/tag/0.2.216-og",
+      "appID": "com.willfaust.madeora",
+      "notify": true
+    },
     {
       "title": "Madeira Nightly 0.2.215",
       "identifier": "nightly-0.2.215",
