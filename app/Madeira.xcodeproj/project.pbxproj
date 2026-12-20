@@ -58,6 +58,8 @@
 		A1000E03 /* SwiftEpic/EpicAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000E03 /* EpicAPI.swift */; };
 		A1000E04 /* SwiftEpic/EpicFormats.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000E04 /* EpicFormats.swift */; };
 		A1000E05 /* SwiftEpic/EpicDownloader.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000E05 /* EpicDownloader.swift */; };
+		A1000F11 /* XboxLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000F11 /* XboxLibrary.swift */; };
+		A1000F12 /* XboxGames.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000F12 /* XboxGames.swift */; };
 		A1000715 /* DockGameSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000715 /* DockGameSession.swift */; };
 		A1000712 /* VCRedist.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000712 /* VCRedist.swift */; };
 		A1000713 /* CabinetReader.c in Sources */ = {isa = PBXBuildFile; fileRef = A2000713 /* CabinetReader.c */; };
@@ -131,6 +133,7 @@
 		B1000060 /* SigningRefresh.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2000060 /* SigningRefresh.swift */; };
 		B1000061 /* AppleSignIn.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2000061 /* AppleSignIn.swift */; };
 		B1000041 /* libmadeira_rppairing.a in Frameworks */ = {isa = PBXBuildFile; fileRef = B2000041 /* libmadeira_rppairing.a */; };
+		B1000043 /* libmadeira_xodus.a in Frameworks */ = {isa = PBXBuildFile; fileRef = B2000043 /* libmadeira_xodus.a */; };
 		B1000004 /* madeira-jit.js in Resources */ = {isa = PBXBuildFile; fileRef = B2000004 /* madeira-jit.js */; };
 		B100CA02 /* Give-to-Claude-with-log-and-cfg.txt in Resources */ = {isa = PBXBuildFile; fileRef = B200CA02 /* Give-to-Claude-with-log-and-cfg.txt */; };
 		B1000051 /* Madeira JIT.shortcut in Resources */ = {isa = PBXBuildFile; fileRef = B2000051 /* Madeira JIT.shortcut */; };
@@ -337,6 +340,8 @@
 		A2000E03 /* EpicAPI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SwiftEpic/EpicAPI.swift"; sourceTree = "<group>"; };
 		A2000E04 /* EpicFormats.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SwiftEpic/EpicFormats.swift"; sourceTree = "<group>"; };
 		A2000E05 /* EpicDownloader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SwiftEpic/EpicDownloader.swift"; sourceTree = "<group>"; };
+		A2000F11 /* XboxLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "XboxLibrary.swift"; sourceTree = "<group>"; };
+		A2000F12 /* XboxGames.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "XboxGames.swift"; sourceTree = "<group>"; };
 		A2000715 /* DockGameSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "DockGameSession.swift"; sourceTree = "<group>"; };
 		A2000712 /* VCRedist.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "VCRedist.swift"; sourceTree = "<group>"; };
 		A2000713 /* CabinetReader.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = CabinetReader.c; sourceTree = "<group>"; };
@@ -423,6 +428,8 @@
 		B2000061 /* AppleSignIn.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppleSignIn.swift; sourceTree = "<group>"; };
 		B2000041 /* libmadeira_rppairing.a */ = {isa = PBXFileReference; lastKnownFileType = archive.ar; path = libmadeira_rppairing.a; sourceTree = "<group>"; };
 		B2000042 /* MadeiraRPPairing.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = MadeiraRPPairing.h; sourceTree = "<group>"; };
+		B2000043 /* libmadeira_xodus.a */ = {isa = PBXFileReference; lastKnownFileType = archive.ar; path = libmadeira_xodus.a; sourceTree = "<group>"; };
+		B2000044 /* MadeiraXodus.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = MadeiraXodus.h; sourceTree = "<group>"; };
 		B2000004 /* madeira-jit.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = "madeira-jit.js"; sourceTree = "<group>"; };
 		B200CA02 /* Give-to-Claude-with-log-and-cfg.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "Give-to-Claude-with-log-and-cfg.txt"; sourceTree = "<group>"; };
 		B2000051 /* Madeira JIT.shortcut */ = {isa = PBXFileReference; lastKnownFileType = file; path = "Madeira JIT.shortcut"; sourceTree = "<group>"; };
@@ -563,6 +570,7 @@
 				A1000092 /* libnettle.a in Frameworks */,
 				A1000093 /* libgmp.a in Frameworks */,
 				B1000041 /* libmadeira_rppairing.a in Frameworks */,
+				B1000043 /* libmadeira_xodus.a in Frameworks */,
 				A1000300 /* VideoToolbox.framework in Frameworks */,
 				A1000301 /* CoreMedia.framework in Frameworks */,
 				A1000302 /* CoreVideo.framework in Frameworks */,
@@ -665,6 +673,9 @@
 				A2000E05 /* EpicDownloader.swift */,
 				A2000E07 /* EpicCloudSaves.swift */,
 				A2000E06 /* EpicCloud.swift */,
+				A2000F11 /* XboxLibrary.swift */,
+				A2000F12 /* XboxGames.swift */,
+				B2000044 /* MadeiraXodus.h */,
 				A2000715 /* DockGameSession.swift */,
 				A2000712 /* VCRedist.swift */,
 				A2000713 /* CabinetReader.c */,
@@ -851,6 +862,7 @@
 				A2000092 /* libnettle.a */,
 				A2000093 /* libgmp.a */,
 				B2000041 /* libmadeira_rppairing.a */,
+				B2000043 /* libmadeira_xodus.a */,
 				A2000300 /* VideoToolbox.framework */,
 				A2000301 /* CoreMedia.framework */,
 				A2000302 /* CoreVideo.framework */,
@@ -1134,6 +1146,8 @@
 				A1000E05 /* SwiftEpic/EpicDownloader.swift in Sources */,
 				A1000E07 /* EpicCloudSaves.swift in Sources */,
 				A1000E06 /* EpicCloud.swift in Sources */,
+				A1000F11 /* XboxLibrary.swift in Sources */,
+				A1000F12 /* XboxGames.swift in Sources */,
 				A1000715 /* DockGameSession.swift in Sources */,
 				A1000712 /* VCRedist.swift in Sources */,
 				A1000713 /* CabinetReader.c in Sources */,

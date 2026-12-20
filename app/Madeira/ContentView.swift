@@ -2200,6 +2200,7 @@ struct ContentView: View {
             case .gogSignIn: GOGSignInView()
             case .epicSignIn: EpicSignInView()
             case .eaSignIn: EASignInView()
+            case .xboxSignIn: XboxSignInView()
             case .dock: MadeiraDockView { startDock($0, compactPool: $1) }
             case .allSettings: AllSettingsView()
             }
@@ -2618,6 +2619,7 @@ struct ContentView: View {
             return
         }
         if entry.eaOfferID == nil { EALibrary.clearEnvironment() }
+        if entry.xboxProductID == nil { XboxLibrary.clearEnvironment() } else { XboxLibrary.shared.prepareLaunch(entry) }
         if let offer = entry.eaOfferID, !eaReady {
             Task { @MainActor in
                 do {

@@ -15,7 +15,7 @@ enum SettingsPages {
     static var enabled: Bool { MadeiraConfig.flag("MADEIRA_SETTINGS_PAGES") }
 
     enum Page: Hashable, CaseIterable {
-        case steam, gog, itch, epic, ea, runtimes, graphics, display, memory, pointer, jit, signing, saves, drives,
+        case steam, gog, itch, epic, ea, xbox, runtimes, graphics, display, memory, pointer, jit, signing, saves, drives,
              appearance, advanced, credits
 
         var title: String {
@@ -25,6 +25,7 @@ enum SettingsPages {
             case .itch: return "itch.io"
             case .epic: return "Epic Games"
             case .ea: return "EA app"
+            case .xbox: return "Xbox"
             case .runtimes: return "Runtimes"
             case .graphics: return "Graphics"
             case .display: return "Display"
@@ -47,6 +48,7 @@ enum SettingsPages {
             case .itch: return "arrow.down.app"
             case .epic: return "gamecontroller"
             case .ea: return "arrow.down.circle"
+            case .xbox: return "xbox.logo"
             case .runtimes: return "puzzlepiece.extension"
             case .graphics: return "cpu"
             case .display: return "display"
@@ -70,6 +72,7 @@ enum SettingsPages {
             case .itch: return ItchLibrary.enabled
             case .epic: return EpicLibrary.enabled
             case .ea: return EALibrary.enabled
+            case .xbox: return XboxLibrary.enabled
             case .signing: return SigningRefresh.enabled
             case .graphics: return GraphicsSettings.shown
             case .display, .memory: return LibraryView.runtimeSettingsShown
@@ -80,7 +83,7 @@ enum SettingsPages {
 
     /// The rows of the Settings tab, in groups.
     static let groups: [(String?, [Page])] = [
-        ("Getting games", [.steam, .gog, .itch, .epic, .ea, .runtimes]),
+        ("Getting games", [.steam, .gog, .itch, .epic, .ea, .xbox, .runtimes]),
         ("Running games", [.graphics, .display, .memory, .pointer]),
         ("Device", [.jit, .signing, .saves, .drives]),
         (nil, [.appearance, .advanced, .credits]),
@@ -156,6 +159,7 @@ struct SettingsPageView: View {
                 case .gogSignIn: GOGSignInView()
                 case .epicSignIn: EpicSignInView()
                 case .eaSignIn: EASignInView()
+                case .xboxSignIn: XboxSignInView()
                 case .dock: MadeiraDockView(start: startDock)
                 }
             }
@@ -168,6 +172,7 @@ struct SettingsPageView: View {
         case .itch: ItchSettingsSection()
         case .epic: EpicSettingsSection(open: { sheet = $0 })
         case .ea: EASettingsSection(open: { sheet = $0 })
+        case .xbox: XboxSettingsSection(open: { sheet = $0 })
         case .runtimes:
             WineMonoSettingsSection()
             if VCRedistModel.enabled { VCRedistSettingsSection() }

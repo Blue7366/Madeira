@@ -14,6 +14,8 @@
 #import "SwiftItch/itch_7z.h"
 // On-device remote pairing for Built-in StikJIT (build/rppairing-ios, JITPairing.swift).
 #import "MadeiraRPPairing.h"
+// Xbox / Xodus auth, library, and MSIXVC downloader (build/xodus-ios, XboxLibrary.swift).
+#import "MadeiraXodus.h"
 // madeira-bcd: the bundled prefix template, read by the Dock's Reset (DockReset.swift).
 #include "PrefixExtractor.h"
 #include "CabinetReader.h"
