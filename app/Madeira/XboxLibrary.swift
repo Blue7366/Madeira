@@ -42,6 +42,7 @@ struct XboxDownloadProgress: Equatable, Sendable {
 private struct XboxAccountPayload: Decodable {
     let puid: String
     let username: String
+    let gamertag: String?
 }
 
 private struct XboxLibraryPayload: Codable {
@@ -143,7 +144,7 @@ private struct XboxManifestPayload: Decodable {
             madeira_xodus_string_free(ptr)
             if let data = json.data(using: .utf8),
                let payload = try? JSONDecoder().decode(XboxAccountPayload.self, from: data) {
-                accountName = payload.username
+                accountName = payload.gamertag ?? payload.username
             }
         } else {
             accountName = nil
@@ -242,6 +243,7 @@ private struct XboxManifestPayload: Decodable {
                 owned = payload.items
                 libraryUpdated = Date()
                 saveCache()
+                syncAuthState()
             }
         } catch {
             if interactive {
