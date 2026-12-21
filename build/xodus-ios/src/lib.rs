@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use base64::Engine as _;
-use futures_util::{StreamExt, stream};
+use futures_util::{StreamExt, TryStreamExt, stream};
 use msixvc::streaming;
 use msixvc::xvd::{SegmentFile, XvdFile};
 use serde::{Deserialize, Serialize};
@@ -1146,41 +1146,73 @@ pub extern "C" fn madeira_xodus_install_game(
             })
             .collect();
 
-        stream::iter(jobs)
-            .for_each_concurrent(4, |(name, seg)| {
+        stream::iter(jobs.into_iter().map(Ok::<_, String>))
+            .try_for_each_concurrent(4, |(name, seg)| {
                 let client = st.client.clone();
                 let url = url.clone();
                 let done_bytes = done_bytes.clone();
                 async move {
                     if is_cancelled() {
-                        return;
+                        return Err("Download cancelled".to_string());
                     }
                     let target_file = out_path.join(name.replace('\\', "/"));
                     if let Some(parent) = target_file.parent() {
-                        let _ = std::fs::create_dir_all(parent);
+                        std::fs::create_dir_all(parent)
+                            .map_err(|e| format!("Failed to create directory for {name}: {e}"))?;
                     }
-                    let Ok(mut fout) = OpenOptions::new()
-                        .create(true)
-                        .write(true)
-                        .truncate(true)
-                        .open(&target_file)
-                        .await
-                    else {
-                        return;
-                    };
-                    let mut last_pos = 0u64;
-                    let cb = |pos: u64, _| {
-                        let delta = pos.saturating_sub(last_pos);
-                        last_pos = pos;
-                        let current = done_bytes.fetch_add(delta, Ordering::Relaxed) + delta;
-                        report(current, total_bytes, "Downloading & extracting...");
-                    };
-                    let _ = remote_xvd_ref
-                        .download_file_http(&client, &url, &mut fout, &seg, *full_key, cb)
-                        .await;
+                    let mut max_pos_reported = 0u64;
+                    let mut last_err: Option<String> = None;
+                    for attempt in 1..=3u32 {
+                        if is_cancelled() {
+                            let _ = std::fs::remove_file(&target_file);
+                            return Err("Download cancelled".to_string());
+                        }
+                        let mut fout = OpenOptions::new()
+                            .create(true)
+                            .write(true)
+                            .truncate(true)
+                            .open(&target_file)
+                            .await
+                            .map_err(|e| format!("Failed to open {name}: {e}"))?;
+                        let cb = |pos: u64, _| {
+                            if pos > max_pos_reported {
+                                let delta = pos - max_pos_reported;
+                                max_pos_reported = pos;
+                                let current = done_bytes.fetch_add(delta, Ordering::Relaxed) + delta;
+                                report(current, total_bytes, "Downloading & extracting...");
+                            }
+                        };
+                        match remote_xvd_ref
+                            .download_file_http(&client, &url, &mut fout, &seg, *full_key, cb)
+                            .await
+                        {
+                            Ok(_) => {
+                                fout.flush()
+                                    .await
+                                    .map_err(|e| format!("Failed to flush {name}: {e}"))?;
+                                last_err = None;
+                                break;
+                            }
+                            Err(e) => {
+                                last_err = Some(format!("{e}"));
+                                drop(fout);
+                                let _ = std::fs::remove_file(&target_file);
+                                if attempt < 3 {
+                                    tokio::time::sleep(std::time::Duration::from_millis(
+                                        500 * attempt as u64,
+                                    ))
+                                    .await;
+                                }
+                            }
+                        }
+                    }
+                    if let Some(err) = last_err {
+                        return Err(format!("Failed to extract {name}: {err}"));
+                    }
+                    Ok(())
                 }
             })
-            .await;
+            .await?;
 
         if is_cancelled() {
             return Err("Download cancelled".to_string());
@@ -1190,6 +1222,29 @@ pub extern "C" fn madeira_xodus_install_game(
         let _ = std::fs::rename(&cache_path, &final_path);
 
         let launch_exe = find_launch_exe(out_path).unwrap_or_else(|| "gamelaunchhelper.exe".to_string());
+        let launch_path = out_path.join(&launch_exe);
+        let meta = std::fs::metadata(&launch_path)
+            .map_err(|e| format!("Extracted launch executable '{launch_exe}' is missing: {e}"))?;
+        if meta.len() < 64 {
+            return Err(format!(
+                "Extracted launch executable '{launch_exe}' is empty or truncated ({} bytes)",
+                meta.len()
+            ));
+        }
+        let mut magic = [0u8; 2];
+        {
+            use std::io::Read as _;
+            let mut f = std::fs::File::open(&launch_path)
+                .map_err(|e| format!("Failed to read launch executable '{launch_exe}': {e}"))?;
+            f.read_exact(&mut magic)
+                .map_err(|e| format!("Failed to read PE header of '{launch_exe}': {e}"))?;
+        }
+        if &magic != b"MZ" {
+            return Err(format!(
+                "Extracted launch executable '{launch_exe}' is not a valid Windows PE executable (got {:02X} {:02X} instead of MZ; package may still be encrypted or corrupted)",
+                magic[0], magic[1]
+            ));
+        }
         Ok(InstallManifestJson {
             title: String::new(),
             launch_exe,
