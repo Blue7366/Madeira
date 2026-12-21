@@ -84,7 +84,10 @@ ar() { touch "$2"; }
     for relative in set(re.findall(r'"\$ROOT/([^"]+\.sh)"', entry)) | {'build/rppairing-ios/build.sh'}:
         path = pipeline / relative
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text('#!/bin/bash\nexit 0\n')
+        if relative == 'tools/build/rpmalloc-mirror.sh':
+            path.write_text('#!/bin/bash\nreturn 0 2>/dev/null || exit 0\n')
+        else:
+            path.write_text('#!/bin/bash\nexit 0\n')
         path.chmod(0o755)
     (pipeline / 'tools/build/runtime-components.py').write_text('import sys\nassert sys.argv[1:] == ["build", "all"]\n')
     pairing = pipeline / 'build/rppairing-ios'
