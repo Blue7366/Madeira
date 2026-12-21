@@ -325,7 +325,7 @@ private struct XboxManifestPayload: Decodable {
         cancelFlag.initialize(to: 0)
 
         downloads[nextId] = Download(state: .active, progress: XboxDownloadProgress(phase: .preparing, doneBytes: 0, totalBytes: 0, status: "Preparing…"))
-        background.start(title: game.title)
+        background.downloadStarted(appID: 0, name: game.title)
 
         let task = Task {
             let result = await Task.detached(priority: .utility) { () -> Result<XboxManifestPayload, Error> in
@@ -397,19 +397,18 @@ private struct XboxManifestPayload: Decodable {
                 self.installed[nextId] = record
                 self.saveInstalled()
                 self.downloads.removeValue(forKey: nextId)
-                var entry = LibraryModel.shared.xboxEntry(record)
-                if let idx = LibraryModel.shared.entries.firstIndex(where: { $0.xboxProductID == nextId }) {
-                    LibraryModel.shared.entries[idx] = entry
-                } else {
-                    LibraryModel.shared.entries.append(entry)
-                }
-                LibraryModel.shared.save()
-                self.background.finish()
+                let entry = LibraryModel.shared.xboxEntry(record)
+                LibraryModel.shared.save(entry)
+                self.background.downloadEnded(appID: 0, name: game.title, outcome: .completed, queueEmpty: self.queue.isEmpty)
             case .failure(let err):
+                let outcome: SteamDownloadBackground.Outcome
                 if self.downloads[nextId]?.state != .paused {
                     self.downloads[nextId] = Download(state: .failed(err.localizedDescription))
+                    outcome = .failed(err.localizedDescription)
+                } else {
+                    outcome = .paused
                 }
-                self.background.finish()
+                self.background.downloadEnded(appID: 0, name: game.title, outcome: outcome, queueEmpty: self.queue.isEmpty)
             }
             self.pumpQueue()
         }
