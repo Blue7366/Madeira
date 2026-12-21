@@ -71,10 +71,18 @@ def close_imports():
             missing = runtime.missing_imports(files)
             if not missing:
                 break
-            selected = targets(arch, missing)
-            if len(selected) != len(missing):
-                raise ValueError(f'{arch}: missing a DLL owned by DXMT/FEX/custom runtime: {missing}')
-            print(f'{arch}: building imported modules: {sorted(missing)}', flush=True)
+            resolved = {
+                ('apisetschema.dll' if dep.startswith(('api-ms-', 'ext-ms-')) else dep)
+                for dep in missing
+            }
+            if 'apisetschema.dll' in files:
+                resolved.discard('apisetschema.dll')
+            if not resolved:
+                break
+            selected = targets(arch, resolved)
+            if len(selected) != len(resolved):
+                raise ValueError(f'{arch}: missing a DLL owned by DXMT/FEX/custom runtime: {resolved}')
+            print(f'{arch}: building imported modules: {sorted(resolved)}', flush=True)
             if arch == 'arm64ec':
                 subprocess.run([str(ROOT / 'build/wine-pe/build-modules.sh'),
                                 *(directory for _, _, directory in selected)], check=True)
