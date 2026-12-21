@@ -113,7 +113,9 @@ enum GetHelp {
         reportAndRun(game: game, title: title, device: device, shown: shown).text
     }
 
-    static func reportAndRun(game: String?, title: String?, device: String, shown: String? = nil) -> (text: String, foundRun: Bool) {
+    /// `linuxLog` (help-linux-log rev 2): also the end of the Wine Linux game log, for the report the server gets.
+    static func reportAndRun(game: String?, title: String?, device: String, shown: String? = nil,
+                             linuxLog: Bool = false) -> (text: String, foundRun: Bool) {
         let fm = FileManager.default
         guard let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first else { return ("", false) }
         let log = ClaudeHelp.logFor(title: title, in: docs).map(HelpReport.read)
@@ -122,7 +124,25 @@ enum GetHelp {
         if let shown, !shown.isEmpty {
             text = "## What Madeira showed the player\n" + PrivacyScrub.text(shown) + "\n\n" + text
         }
-        return (GetHelpCore.clip(text), log != nil)
+        let clipped = GetHelpCore.clip(text)
+        return (linuxLog ? withLinuxLog(clipped) : clipped, log != nil)
+    }
+
+    /// (help-linux-log rev 2) Adds RunLedger.linuxGameLog() in the room the report leaves under maxReport, so only
+    /// the Linux log is ever cut for it (its newest end stays). 400 is kept free for the "What the player saw" line
+    /// added later. Off: env.MADEIRA_HELP_LINUX_LOG = 0.
+    private static func withLinuxLog(_ report: String) -> String {
+        let room = GetHelpCore.maxReport - report.utf16.count - 400
+        // Scrubbing can make the text longer than the bytes asked for: ask for less until it fits.
+        for cap in [room - 200, room / 2, room / 4] where cap >= 1024 {
+            let log = RunLedger.linuxGameLog(cap: cap)
+            guard !log.isEmpty else { return report }
+            if log.utf16.count <= room {
+                LogStore.shared.log("[get-help] Wine Linux game log: \(log.utf16.count) characters added to the report")
+                return report + log
+            }
+        }
+        return report
     }
 
     /// (get-help-files) Where GetHelpFiles finds this game's files: the Dock Steam client, the
@@ -2149,7 +2169,7 @@ struct GetHelpSheet: View {
         let entryNow = entry
         let sendWhenReady = phase == .sending
         DispatchQueue.global(qos: .userInitiated).async {
-            let made = GetHelp.reportAndRun(game: game, title: title, device: device, shown: shown)
+            let made = GetHelp.reportAndRun(game: game, title: title, device: device, shown: shown, linuxLog: true)
             DispatchQueue.main.async {
                 // (get-help-froze) Said first, in English like the other "What the player saw" lines.
                 report = (target.live ? "What the player saw: It froze (Get Help was opened from the in-game menu while the game was still running and stuck; the log ends where it is now)\n\n" : "") + made.text

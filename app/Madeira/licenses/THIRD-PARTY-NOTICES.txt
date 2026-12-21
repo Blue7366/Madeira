@@ -73,14 +73,14 @@ Dynamically loaded at runtime:
   Apache-2.0 (MoltenVK-Apache-2.0.txt). It contains SPIRV-Cross
   (SPIRV-Cross-Apache-2.0.txt), SPIRV-Tools (SPIRV-Tools-Apache-2.0.txt) and
   cereal (cereal-BSD-3-Clause.txt); the script copies all four texts.
-- WineMetalGL 4.8.1 (gl/libwinemetalgl.dylib, the official release's iOS
+- WineMetalGL 4.9.1 (gl/libwinemetalgl.dylib, the official release's iOS
   package, unmodified, fetched and hash-checked by
   build/winemetalgl-ios/fetch.sh): LGPL-3.0-or-later
   (WineMetalGL-LGPL-3.0.txt with WineMetalGL-GPL-3.0.txt). Its release
   carries the licences of the third-party code in the project (SPIRV-Cross,
   glslang, a tessellator, an x87 helper, Wine); the script copies them as
   WineMetalGL-*. Source:
-  https://github.com/metalsharp/WineMetalGL, tag winemetalgl-4.8.1.
+  https://github.com/metalsharp/WineMetalGL, tag winemetalgl-4.9.1.
 - vkd3d-proton 750061ae2b (vulkan/arm64ec-windows/d3d12.dll, d3d12core.dll,
   built by build/vkd3d-proton/build.sh with three patches from NutsEmu,
   LGPL-2.1-or-later): LGPL-2.1-or-later (vkd3d-proton-LGPL-2.1.txt). It

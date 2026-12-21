@@ -253,6 +253,47 @@ static IRDescriptorRangeType map_range(uint32_t t) {
  * SAME Mach-O image as this function, so no dlopen and no restated layout. */
 #include "airconv_public.h"
 
+/* d3d12-dxbc-slots (samuaz, step 81): madeira_d3d12.c (Wine PE C, cannot include this header) binds
+ * the DXBC backend's buffers at the indices it restates as MAD_AIR_BIND_* and
+ * MAD_AIR_VB_TABLE_INDEX. The compiler DECLARES them through SM50_BINDING_INDEX,
+ * which upstream DXMT renumbered from 16/20/21/27-30 to 0..7; madeira kept
+ * binding the old numbers, so every DXBC pipeline read unbound slots (Ghost of
+ * Tsushima's final SM 4.0 blit: exact black). Fail the build, not the frame. */
+static_assert(SM50_BINDING_INDEX_CONSTANT_BUFFER == 0 && SM50_BINDING_INDEX_ARGUMENT_TABLE == 1,
+              "madeira_d3d12.c MAD_AIR_BIND_CB / MAD_AIR_BIND_ARG");
+static_assert(SM50_BINDING_INDEX_VERTEX_BUFFER == 2, "madeira_d3d12.c MAD_AIR_VB_TABLE_INDEX");
+static_assert(SM50_BINDING_INDEX_INDEX_BUFFER == 3, "madeira_d3d12.c MAD_AIR_BIND_IB");
+static_assert(SM50_BINDING_INDEX_DRAW_ARGUMENTS == 4, "madeira_d3d12.c MAD_AIR_BIND_DRAWARGS");
+static_assert(SM50_BINDING_INDEX_CONSTANT_BUFFER2 == 6 && SM50_BINDING_INDEX_ARGUMENT_TABLE2 == 7,
+              "madeira_d3d12.c MAD_AIR_BIND_CB2 / MAD_AIR_BIND_ARG2");
+
+/* The table indices a DXBC function DECLARES are SM50_BINDING_INDEX_CONSTANT_BUFFER
+ * and _ARGUMENT_TABLE (setup_binding_table2's defaults). airconv's reflection
+ * (MTL_SHADER_REFLECTION::ConstanttBufferTableBindIndex / ArgumentBufferBindIndex)
+ * still reports the pre-renumbering 29/30, so take only "has a table" from it. */
+/* d3d12-dxbc-slots (port of samuaz's step 81, Dec 21 2026): OFF unless the
+ * game's own config has env.MADEIRA_D3D12_DXBC_SLOTS = 1. Off keeps the
+ * reported 29/30 and the old re-homing exactly as before this fix. */
+static int mad_dxbc_slots_on(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char *v = getenv("MADEIRA_D3D12_DXBC_SLOTS");
+        on = (v && v[0] == '1') ? 1 : 0;
+        if (on) fprintf(stderr, "[madeira-ir] d3d12-dxbc-slots: on (env MADEIRA_D3D12_DXBC_SLOTS = 1): DXBC tables at "
+                                "SM50_BINDING_INDEX 0/1 (6/7 in a tessellation object function)\n");
+    }
+    return on;
+}
+static uint32_t mad_air_cb_bind(uint32_t reflected) {
+    if (reflected == ~0u || !mad_dxbc_slots_on()) return reflected;
+    return (uint32_t)SM50_BINDING_INDEX_CONSTANT_BUFFER;
+}
+static uint32_t mad_air_arg_bind(uint32_t reflected) {
+    if (reflected == ~0u || !mad_dxbc_slots_on()) return reflected;
+    return (uint32_t)SM50_BINDING_INDEX_ARGUMENT_TABLE;
+}
+
 enum mad_container { MAD_CONTAINER_BAD = 0, MAD_CONTAINER_DXIL, MAD_CONTAINER_SM5 };
 
 /* Classify by the CHUNK DIRECTORY, never by the outer magic: DXIL uses the same
@@ -365,7 +406,8 @@ extern "C" int madeira_sm5_resolve_ia(const void *bc, size_t bclen,
  * compiled for a different layout, which is far worse than recompiling.
  * ------------------------------------------------------------------------- */
 #define MAD_SC_MAGIC   0x4353444du   /* "MDSC" */
-#define MAD_SC_VERSION 3u   /* ml1083: tessellation fields appended; ml1146: v2 entries may hold range COUNTS without range data */
+#define MAD_SC_VERSION (mad_dxbc_slots_on() ? 4u : 3u)   /* ml1083: tessellation fields appended; ml1146: v2 entries may hold range COUNTS without range data;
+                               d3d12-dxbc-slots: 4 while env.MADEIRA_D3D12_DXBC_SLOTS = 1 -- entries before it recorded table bind indices 29/30 the shaders do not declare; 3 when off, so existing caches stay */
 
 struct mad_sc_header {
     uint32_t magic, version;
@@ -967,20 +1009,25 @@ static int mad_airconv_convert_tess(struct madeira_ir_convert_args *a,
 
     /* Tables. The main shader's ranges go to the first set; the object function
      * carries the hull's as a second set. The vertex shader's tables sit at
-     * 27/28 inside the object function (setup_binding_table(..., 27, 28)), so
-     * its reported 29/30 are re-homed here rather than at every draw. */
+     * SM50_BINDING_INDEX_CONSTANT_BUFFER2/ARGUMENT_TABLE2 inside the object
+     * function, so its indices are re-homed here rather than at every draw. */
     status = mad_air_ranges(sh_main, out_ranges, a->air_range_cap, &a->ret_air_nranges, a->ret_note, sizeof a->ret_note);
     if (status != MADEIRA_IR_OK) goto done;
-    a->ret_cb_table_bind  = refl_main.ConstanttBufferTableBindIndex;
-    a->ret_arg_table_bind = refl_main.ArgumentBufferBindIndex;
+    a->ret_cb_table_bind  = mad_air_cb_bind(refl_main.ConstanttBufferTableBindIndex);
+    a->ret_arg_table_bind = mad_air_arg_bind(refl_main.ArgumentBufferBindIndex);
     a->ret_arg_qwords     = refl_main.ArgumentTableQwords;
     if (object) {
-        if (a->ret_cb_table_bind  == 29) a->ret_cb_table_bind  = 27;
-        if (a->ret_arg_table_bind == 30) a->ret_arg_table_bind = 28;
+        if (mad_dxbc_slots_on()) {   /* d3d12-dxbc-slots */
+            if (a->ret_cb_table_bind  == SM50_BINDING_INDEX_CONSTANT_BUFFER) a->ret_cb_table_bind  = SM50_BINDING_INDEX_CONSTANT_BUFFER2;
+            if (a->ret_arg_table_bind == SM50_BINDING_INDEX_ARGUMENT_TABLE)  a->ret_arg_table_bind = SM50_BINDING_INDEX_ARGUMENT_TABLE2;
+        } else {
+            if (a->ret_cb_table_bind  == 29) a->ret_cb_table_bind  = 27;
+            if (a->ret_arg_table_bind == 30) a->ret_arg_table_bind = 28;
+        }
         status = mad_air_ranges(sh_hs, out_ranges2, a->air_range_cap2, &a->ret_air_nranges2, a->ret_note, sizeof a->ret_note);
         if (status != MADEIRA_IR_OK) goto done;
-        a->ret_cb_table_bind2  = refl_hs.ConstanttBufferTableBindIndex;
-        a->ret_arg_table_bind2 = refl_hs.ArgumentBufferBindIndex;
+        a->ret_cb_table_bind2  = mad_air_cb_bind(refl_hs.ConstanttBufferTableBindIndex);
+        a->ret_arg_table_bind2 = mad_air_arg_bind(refl_hs.ArgumentBufferBindIndex);
         a->ret_arg_qwords2     = refl_hs.ArgumentTableQwords;
     }
 
@@ -1125,8 +1172,8 @@ static int mad_airconv_convert_gs(struct madeira_ir_convert_args *a,
      * reports (29/30 for both, per DXMT's pipeline: object 16/21/29/30, mesh 29/30). */
     status = mad_air_ranges(sh_main, out_ranges, a->air_range_cap, &a->ret_air_nranges, a->ret_note, sizeof a->ret_note);
     if (status != MADEIRA_IR_OK) goto done;
-    a->ret_cb_table_bind  = refl_main.ConstanttBufferTableBindIndex;
-    a->ret_arg_table_bind = refl_main.ArgumentBufferBindIndex;
+    a->ret_cb_table_bind  = mad_air_cb_bind(refl_main.ConstanttBufferTableBindIndex);
+    a->ret_arg_table_bind = mad_air_arg_bind(refl_main.ArgumentBufferBindIndex);
     a->ret_arg_qwords     = refl_main.ArgumentTableQwords;
 
     {
@@ -1200,8 +1247,8 @@ static int mad_airconv_convert(struct madeira_ir_convert_args *a,
         return MADEIRA_IR_BAD_DXIL;
     }
 
-    a->ret_cb_table_bind  = refl.ConstanttBufferTableBindIndex;   /* the header's spelling */
-    a->ret_arg_table_bind = refl.ArgumentBufferBindIndex;
+    a->ret_cb_table_bind  = mad_air_cb_bind(refl.ConstanttBufferTableBindIndex);   /* the header's spelling */
+    a->ret_arg_table_bind = mad_air_arg_bind(refl.ArgumentBufferBindIndex);
     a->ret_arg_qwords     = refl.ArgumentTableQwords;
     a->ret_tg_size[0] = refl.ThreadgroupSize[0];
     a->ret_tg_size[1] = refl.ThreadgroupSize[1];
@@ -1367,9 +1414,15 @@ static int mad_airconv_convert(struct madeira_ir_convert_args *a,
              * it was compiled against -- interpolants the vertex stage does not
              * write are zero-filled rather than declared. A key blind to that
              * would serve a shader built for a different vertex stage. */
-            if (a->vs_bytecode && a->vs_bytecode_len && mad_vsps_fill_enabled())
+            if (a->vs_bytecode && a->vs_bytecode_len && mad_vsps_fill_enabled()) {
                 mad_sc_hash_add(&key, (const void *)(uintptr_t)a->vs_bytecode,
                                 (size_t)a->vs_bytecode_len);
+                /* ps-pair-types (Dec 21): airconv then also declares a PS input
+                 * the way the VS writes it (type / system value). Off line
+                 * env.MADEIRA_PS_PAIR_TYPES = 0; with it off the key is unchanged. */
+                { const char *pt = getenv("MADEIRA_PS_PAIR_TYPES");
+                  if (pt && pt[0] == '1') mad_sc_hash_add(&key, "ps-pair-types", 13); }
+            }
             /* ml1023: these change the emitted pixel shader, so they are part of
              * its identity -- a cache keyed without them would serve a shader
              * compiled for different blending or output clamping. */

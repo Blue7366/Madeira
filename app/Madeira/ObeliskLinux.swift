@@ -777,6 +777,56 @@ extension ObeliskLinuxSession {
         return (budget, "auto: limit \(limit) MB (in use \(footprint) + left \(available)) minus 2510")
     }
 
+    /// (linux-profile-trace) Rocket League on Wine Linux stalls before its first frame on 225 (iPad15,7,
+    /// player reports Dec 21: `images/s=0` for 60 s, `tampons_code/s=0`, ~20,000 `défauts/s`, memory flat at
+    /// 2144 Mio, no error line). FEXDARWIN_PROFILE=1 is the engine's own profile switch (fexdarwin HitchLog:
+    /// any value but "0"); it logs per process CPU, syscalls, JIT time and SMC faults, which says where the
+    /// time goes. Trace only: it changes nothing the game does. On by default for Rocket League ("Sugar"),
+    /// the game it was written for; off for every other game. This game's own config:
+    ///   env.MADEIRA_LINUX_PROFILE_TRACE = 0   off
+    ///   env.MADEIRA_LINUX_PROFILE_TRACE = 1   on for this game
+    static func profileTrace(for entry: LibraryEntry, key: String) -> (on: Bool, note: String) {
+        let config = MadeiraConfig.parse((entry.gameConfigText ?? "") + "\n" + GameProfile(windowsPath: entry.windowsPath).text)
+        if let raw = config["env.MADEIRA_LINUX_PROFILE_TRACE"]?.trimmingCharacters(in: .whitespaces).lowercased(), !raw.isEmpty {
+            let on = !["0", "off", "no", "false"].contains(raw)
+            return (on, "game config")
+        }
+        let on = key == "Sugar"
+        return (on, on ? "default for Rocket League" : "default off")
+    }
+
+    /// (linux-auto-windows) Why a game set to Wine Linux should start on Wine iOS instead, or nil.
+    /// App feature, on by default; env.MADEIRA_LINUX_AUTO_WINDOWS = 0 (madeira.cfg or the game's own
+    /// config) keeps Wine Linux. Two cases:
+    /// 1. The address map is the small one (ends at or below 64 GB: no extended virtual addressing, see
+    ///    EntitlementChecker.addressMap). The engine's own notes (fex-ios.patch, OBH_LOOKUP_VM_GB) record
+    ///    clone() refusals for lack of address space on a ~63 GB map. A 512 GB map is NOT switched, even
+    ///    when the extended-virtual-addressing entitlement reads false (iPad15,7, 221: `address-map=
+    ///    [0x104468000,0x8000000000) 512GB increased-memory=1 extended-va=0`).
+    /// 2. The game's own config turns anti-cheat off (env.MADEIRA_LINUX_NOEAC = 1): Wine Linux is only
+    ///    needed for Easy Anti-Cheat, and Wine iOS starts the game's no-anti-cheat program itself
+    ///    (LibraryEntry.epicAntiCheatOffProgram). Wine iOS is the only engine with Rocket League frames on
+    ///    record (216, 170 s at 60 fps); Wine Linux has none.
+    static func windowsEngineReason(for entry: LibraryEntry) -> (player: String, log: String)? {
+        guard MadeiraConfig.flag("MADEIRA_LINUX_AUTO_WINDOWS", fallback: true) else { return nil }
+        let config = MadeiraConfig.parse((entry.gameConfigText ?? "") + "\n" + GameProfile(windowsPath: entry.windowsPath).text)
+        func isOn(_ key: String) -> Bool? {
+            guard let raw = config[key]?.trimmingCharacters(in: .whitespaces).lowercased(), !raw.isEmpty else { return nil }
+            return !["0", "off", "no", "false"].contains(raw)
+        }
+        if isOn("env.MADEIRA_LINUX_AUTO_WINDOWS") == false { return nil }
+        var low: UInt64 = 0, high: UInt64 = 0
+        if jit_task_map_range(&low, &high), high > 0, high <= 0x10_0000_0000 {
+            return ("This device gives Madeira the small memory map (\(high >> 30) GB, no extended virtual addressing). Wine Linux needs the larger one, so \(entry.title) now starts on Wine iOS. Anti-cheat (online play) needs Wine Linux. You can change it back in the game's details under Engine.",
+                    String(format: "address map ends at 0x%llx (%llu GB, the small map)", high, high >> 30))
+        }
+        if isOn("env.MADEIRA_LINUX_NOEAC") == true, let app = entry.epicAppName, LibraryEntry.epicAntiCheatOffProgram[app] != nil {
+            return ("Anti-cheat is off for \(entry.title), so it does not need Wine Linux. It now starts on Wine iOS without anti-cheat (offline modes only). You can change it back in the game's details under Engine.",
+                    "anti-cheat is off in the game's config (env.MADEIRA_LINUX_NOEAC = 1)")
+        }
+        return nil
+    }
+
     /// Settings validated by ObeliskHello's Rocket League runs on iPhone (16 Nov, HANDOFF and ADR-0026 to 0032).
     private static func applyGameEnvironment(ramBudgetMiB: Int = 4500) {
         for (key, value) in [
@@ -817,6 +867,7 @@ extension ObeliskLinuxSession {
         let ramBudget = Self.ramBudgetMiB(for: entry)
         activeRamBudgetMiB = ramBudget.mib
         let ramBudgetMiB = ramBudget.mib
+        let profileTrace = Self.profileTrace(for: entry, key: game.key)
         if ramBudget.note != "stock" {
             LogStore.shared.log("[linux-ram-budget] LKD_RAM_BUDGET_MB=\(ramBudget.mib) (\(ramBudget.note)); off: env.MADEIRA_LINUX_RAM_BUDGET = 0")
         }
@@ -892,6 +943,10 @@ extension ObeliskLinuxSession {
                 setenv("FEXDARWIN_BIND", "/opt/wine=\(wine.path):ro;/home/user=\(home.path);/opt/game=\(game.folder.path):ro;/run/obelisk=\(socketDirectory)", 1)
                 Self.applyGameEnvironment(ramBudgetMiB: ramBudgetMiB)
                 setenv("FEXDARWIN_TRACE", "0", 1)
+                // (linux-profile-trace) the engine's own per-process profile (CPU, syscalls, JIT, SMC faults),
+                // written to the Wine Linux game log that Get Help reports carry (help-linux-log).
+                if profileTrace.on { setenv("FEXDARWIN_PROFILE", "1", 1) } else { unsetenv("FEXDARWIN_PROFILE") }
+                LogStore.shared.log("[linux-profile-trace] FEXDARWIN_PROFILE=\(profileTrace.on ? 1 : 0) (\(profileTrace.note)); off: env.MADEIRA_LINUX_PROFILE_TRACE = 0")
 
                 StikJITHelper.contiguousOnly = true
 

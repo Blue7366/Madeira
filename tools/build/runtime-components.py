@@ -46,9 +46,7 @@ def input_key(name, sdk):
         # The inventory selects Wine targets. Diagnostic test programs remain
         # versioned inputs rather than part of the production DLL rebuild.
         for p in spec['prebuilt']:
-            prebuilt_path = ROOT / 'app/Madeira' / p
-            if prebuilt_path.is_file():
-                inputs[p] = digest(prebuilt_path.read_bytes())
+            inputs[p] = digest((ROOT / 'app/Madeira' / p).read_bytes())
         tracked = git('ls-files').splitlines()
         inputs['farm-inventory'] = digest('\n'.join(p for p in tracked if p.startswith(
             ('app/Madeira/arm64ec-windows/', 'app/Madeira/aarch64-windows/'))).encode())

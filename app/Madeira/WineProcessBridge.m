@@ -44,6 +44,7 @@ void wine_session_quit_asked(void) { __atomic_store_n(&g_madeira_quit_asked, 1, 
 #include "WineServerBridge.h"
 #include "PrefixExtractor.h"
 #include "FEXBridge.h"  // fex_get_jit_write_offset()
+#include "MemBreakdown.inc"   /* mem-breakdown: [mem-bd] trace, off unless env.MADEIRA_MEM_BREAKDOWN = 1 */
 
 /* Write end of the pipe on fd 0, or -1 when stdin was left alone. The app's
  * host writes the guest's keystrokes here. */
@@ -1871,7 +1872,7 @@ static void madeira_link_dbgcore(NSFileManager *fm, NSString *prefix, NSString *
 /* Vulkan, and vkd3d-proton as a second Direct3D 12 route (docs/BUILDING.md,
  * "winevulkan and vkd3d-proton"). madeira.cfg, or the game's own lines:
  *
- *   vulkan = moltenvk | kosmickrisp | off | <path>.dylib
+ *   vulkan = moltenvk | kosmickrisp | metalvulkan | off | <path>.dylib
  *            the Vulkan library winevulkan loads: gl/libMoltenVK.dylib (the one
  *            Zink uses), gl/libvulkan_kosmickrisp.dylib, or a file named by path
  *            (absolute, or relative to the app bundle). Unset: MoltenVK whenever
@@ -1933,10 +1934,31 @@ static NSString *madeira_vulkan_library(NSString *bundle)
         return [bundle stringByAppendingPathComponent:@"gl/libMoltenVK.dylib"];
     if (!strcasecmp(v, "kosmickrisp"))
         return [bundle stringByAppendingPathComponent:@"gl/libvulkan_kosmickrisp.dylib"];
+    if (!strcasecmp(v, "metalvulkan")) {
+        /* metalvulkan-ios: MetalSharp's MoltenVK from BOR1NG's MetalVulkan 14.0
+         * (https://github.com/metalsharp/MetalVulkan, AGPL-3.0; MoltenVK
+         * Apache-2.0), gl/libvulkan_metalvulkan.dylib. env.MADEIRA_METALVULKAN = 0
+         * (or a build without the file) keeps stock MoltenVK. */
+        NSString *mv = [bundle stringByAppendingPathComponent:@"gl/libvulkan_metalvulkan.dylib"];
+        char off[8] = "";
+        const char *e = getenv("MADEIRA_METALVULKAN");   /* 0 = vulkan = metalvulkan uses stock MoltenVK */
+
+        if ((e && e[0] == '0') || (madeira_cfg_get("env.MADEIRA_METALVULKAN", off, sizeof off) && off[0] == '0')) {
+            dprintf(STDERR_FILENO, "[vulkan] vulkan = metalvulkan with MADEIRA_METALVULKAN = 0: using MoltenVK\n");
+            return [bundle stringByAppendingPathComponent:@"gl/libMoltenVK.dylib"];
+        }
+        if (access(mv.fileSystemRepresentation, R_OK) != 0) {
+            dprintf(STDERR_FILENO, "[vulkan] vulkan = metalvulkan, but this build has no gl/libvulkan_metalvulkan.dylib: "
+                    "using MoltenVK\n");
+            return [bundle stringByAppendingPathComponent:@"gl/libMoltenVK.dylib"];
+        }
+        dprintf(STDERR_FILENO, "[vulkan] rev=metalvulkan-ios-1 vulkan = metalvulkan (MetalVulkan 14.0 MoltenVK)\n");
+        return mv;
+    }
     if (strchr(v, '/'))
         return v[0] == '/' ? [NSString stringWithUTF8String:v]
                            : [bundle stringByAppendingPathComponent:[NSString stringWithUTF8String:v]];
-    dprintf(STDERR_FILENO, "[vulkan] unknown madeira.cfg vulkan = %s (moltenvk, kosmickrisp, off or a .dylib path); "
+    dprintf(STDERR_FILENO, "[vulkan] unknown madeira.cfg vulkan = %s (moltenvk, kosmickrisp, metalvulkan, off or a .dylib path); "
             "using MoltenVK\n", v);
     return [bundle stringByAppendingPathComponent:@"gl/libMoltenVK.dylib"];
 }
@@ -2199,6 +2221,66 @@ static void madeira_setup_vulkan(NSFileManager *fm, NSString *prefix, NSString *
             lib.UTF8String, linked, use_arm64ec ? "system32 + sysx64" : "sysx64",
             vkd3d_linked ? "vkd3d-proton" : "madeira-d3d12", vkd3d_linked,
             dxvk_linked ? "DXVK" : "DXMT", dxvk_linked);
+}
+
+/* metalcl-ios: OpenCL 3.1 on Metal through MetalCL (BOR1NG / Avery Felts,
+ * https://github.com/metalsharp/MetalCL 1.4.0, LGPL-3.0-or-later). Off unless
+ * the game's own config says
+ *
+ *   opencl = metalcl
+ *
+ * Then system32 (x64 session) and sysx64 get links to the bundle's
+ * opencl/arm64ec-windows/opencl.dll (MetalCL's forwarder) and metalcl.dll, and
+ * MADEIRA_METALCL_LIBRARY names gl/libMetalCL.dylib for the unix side
+ * (build/ntdll-unix/metalcl_ios_bind.c). env.MADEIRA_METALCL = 0 is the off
+ * line. x64 programs only. Off (the default) removes this file's links from a
+ * previous session, so the farms' own opencl.dll (if any) comes back on the
+ * next relink. */
+static BOOL madeira_metalcl_wanted(void)
+{
+    char v[32] = "";
+    const char *e = getenv("MADEIRA_METALCL");   /* 0 = MetalCL off even where a game's config sets opencl = metalcl */
+
+    if ((e && e[0] == '0') || (madeira_cfg_get("env.MADEIRA_METALCL", v, sizeof v) && v[0] == '0')) return NO;
+    v[0] = 0;
+    return madeira_cfg_get("opencl", v, sizeof v) && !strcasecmp(v, "metalcl");
+}
+
+static void madeira_setup_metalcl(NSFileManager *fm, NSString *prefix, NSString *bundle, BOOL use_arm64ec)
+{
+    NSString *win = [prefix stringByAppendingPathComponent:@"drive_c/windows"];
+    NSString *stack = [bundle stringByAppendingPathComponent:@"opencl/arm64ec-windows"];
+    NSString *lib = [bundle stringByAppendingPathComponent:@"gl/libMetalCL.dylib"];
+    NSString *compiler = [bundle stringByAppendingPathComponent:@"gl/libMetalCLCompiler.dylib"];
+    NSArray<NSString *> *dlls = @[@"opencl.dll", @"metalcl.dll"];
+    NSArray<NSString *> *dirs = use_arm64ec ? @[@"system32", @"sysx64"] : @[@"sysx64"];
+    int linked = 0;
+
+    for (NSString *dir in @[@"system32", @"sysx64"])
+        for (NSString *dll in dlls) {
+            NSString *path = [[win stringByAppendingPathComponent:dir] stringByAppendingPathComponent:dll];
+            NSString *dest = [fm destinationOfSymbolicLinkAtPath:path error:nil];
+            if (dest && [dest rangeOfString:@"/opencl/arm64ec-windows/"].location != NSNotFound)
+                [fm removeItemAtPath:path error:nil];
+        }
+    unsetenv("MADEIRA_METALCL_LIBRARY");
+    if (!madeira_metalcl_wanted()) return;
+    if (access(lib.fileSystemRepresentation, R_OK) != 0 || access(compiler.fileSystemRepresentation, R_OK) != 0 ||
+        access([stack stringByAppendingPathComponent:@"opencl.dll"].fileSystemRepresentation, R_OK) != 0 ||
+        access([stack stringByAppendingPathComponent:@"metalcl.dll"].fileSystemRepresentation, R_OK) != 0) {
+        dprintf(STDERR_FILENO, "[metalcl] opencl = metalcl, but this build has no gl/libMetalCL.dylib + "
+                "gl/libMetalCLCompiler.dylib + opencl/arm64ec-windows/{opencl,metalcl}.dll: OpenCL stays off\n");
+        return;
+    }
+    if (!use_arm64ec)
+        dprintf(STDERR_FILENO, "[metalcl] note: MetalCL is for x64 programs; a 32-bit program finds no OpenCL\n");
+    setenv("MADEIRA_METALCL_LIBRARY", lib.UTF8String, 1);   /* read by build/ntdll-unix/metalcl_ios_bind.c */
+    for (NSString *dir in dirs)
+        for (NSString *dll in dlls)
+            linked += madeira_link_vulkan_file(fm, [win stringByAppendingPathComponent:dir], dll,
+                                               [stack stringByAppendingPathComponent:dll]);
+    dprintf(STDERR_FILENO, "[metalcl] rev=metalcl-ios-1 on: MetalCL 1.4.0 (OpenCL 3.1 on Metal); %d DLL links in %s\n",
+            linked, use_arm64ec ? "system32 + sysx64" : "sysx64");
 }
 
 /* bcd-optin-dlls: env.MADEIRA_OPTIN_DLLS = name,name,... gives ONE game extra Wine DLLs that this build
@@ -3264,6 +3346,7 @@ static void *wine_process_thread(void *arg) {
                     LOG("game config env: %{public}s=%{public}s", k.UTF8String, v.UTF8String);
                     fprintf(stderr, "[madeira-env] game %s=%s\n", k.UTF8String, v.UTF8String);
                 }
+                madeira_mem_breakdown_start();   /* mem-breakdown: after the game's own lines, so its env line counts */
                 /* Japanese locale (madeira_japanese_prefix above): Wine's system and user
                  * locale ja-JP (ANSI/OEM code page 932) and the extra code page tables. A
                  * Japanese LC_ALL the config already chose (ja_JP.SJIS, ...) is kept. */
@@ -3691,6 +3774,7 @@ static void *wine_process_thread(void *arg) {
                 madeira_link_d3d9_wined3d(fm, prefix, bundlePath, has_i386_set);
             madeira_link_dbgcore(fm, prefix, bundlePath, use_arm64ec);   /* dbgcore-optin: dbgcore = stub, else removes our old links */
             madeira_setup_vulkan(fm, prefix, bundlePath, use_arm64ec);
+            madeira_setup_metalcl(fm, prefix, bundlePath, use_arm64ec);
             if (use_arm64ec) madeira_overlay_xaudio2(fm, prefix, NO);
             if (use_arm64ec) madeira_overlay_dxnatives(fm, prefix, NO);   /* (dx-natives) */
             if (use_arm64ec) madeira_overlay_d3dcompiler47(fm, prefix, NO);   /* (d3dcompiler-47) */

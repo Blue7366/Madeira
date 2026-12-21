@@ -53,17 +53,17 @@ with tempfile.TemporaryDirectory(prefix='madeira-app-link-') as folder:
         subprocess.run(['xcrun', 'clang', '-x', 'c', '-c', '-', '-o', str(folder / f'{module}_unixlib.o')],
                        input=source, text=True, check=True)
 
-    for module in ['secur32', 'crypt32']:
+    for module in ['bcrypt', 'secur32', 'crypt32']:
         compile_tls(module)
     result = subprocess.run(['bash', '-c', tls_probe, 'tls-probe', str(folder)], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
-    for module in ['secur32', 'crypt32']:
+    for module in ['bcrypt', 'secur32', 'crypt32']:
         for table in ['unix_call_funcs', 'unix_call_wow64_funcs']:
             compile_tls(module, f'{module}_{table}')
             result = subprocess.run(['bash', '-c', tls_probe, 'tls-probe', str(folder)], capture_output=True, text=True)
             assert result.returncode != 0 and f'{module} did not build its {table} table' in result.stderr, result.stderr
         compile_tls(module)
-    for module in ['secur32', 'crypt32']:
+    for module in ['bcrypt', 'secur32', 'crypt32']:
         (folder / f'{module}_unixlib.o').unlink()
     result = subprocess.run(['bash', '-c', tls_probe.replace('GNUTLS_DEFS=(enabled)', 'GNUTLS_DEFS=()'),
                              'tls-probe', str(folder)], capture_output=True, text=True)
@@ -125,8 +125,7 @@ with tempfile.TemporaryDirectory(prefix='madeira-app-link-') as folder:
         driver = (root / 'build/win32u-unix/driver_ios.c').read_text()
         assert not re.search(r'(?<![a-z_])send_hardware_message\s*\(', driver)
         assert 'server_send_hardware_message(' in driver
-        if 'ULongToHandle' not in env_source:
-            run_probe('guest-exports.c', '''
+        run_probe('guest-exports.c', '''
     #include <assert.h>
     #include <pthread.h>
     #include <stdint.h>
@@ -161,9 +160,7 @@ with tempfile.TemporaryDirectory(prefix='madeira-app-link-') as folder:
         assert(!pthread_join(second, 0));
     }
     ''')
-            print('PASS Wine 11 exports follow guest TEB changes across threads; ALPC/input build inputs are present')
-        else:
-            print('PASS Wine 11 guest-state exports present (Wine-header probe skipped)')
+        print('PASS Wine 11 exports follow guest TEB changes across threads; ALPC/input build inputs are present')
 
     if 'static NSString *madeira_vulkan_library(' in bridge:
         vulkan = '''
@@ -188,8 +185,6 @@ with tempfile.TemporaryDirectory(prefix='madeira-app-link-') as folder:
     void *madeira_vulkan_symbol(const char *name) { assert(!strcmp(name, "probe")); return (void *)42; }
     #endif
     static char ios_vulkan_token;
-    static void *madeira_vkbc_wrap_sym(const char *name, void *ptr) { return ptr; }
-    static void *madeira_vkgpu_wrap_sym(const char *name, void *ptr) { return ptr; }
     ''' + '\n'.join(function(adapter, head) for head in [
             'int madeira_vulkan_static_available(', 'static void *ios_vulkan_open(',
             'static void *ios_vulkan_sym(', 'static int ios_vulkan_close(',

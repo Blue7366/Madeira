@@ -378,7 +378,43 @@ enum AutoTuneCore {
    "say": "The game's sound mixer crashed on a divide by zero (a sound buffer with a broken format). The two lines below turn on our sound-mixer fixes for that.",
    "reason": "Wine's dsound mixer divides by the sound buffer's block size, which was 0.",
    "evidence": [
-    "Fallout: New Vegas, 0.2.212 iPhone18,1 and 0.2.215 iPad15,4 (logs/getHelp-212-215-2026-12-18/212_Fallout-New-Vegas_2026-12-17_5d0b920e.txt, 215_Fallout-New-Vegas_2026-12-18_a7d6cbd7.txt, _05d67673, _3ada359d): '[crash-report] 32-bit guest, exception 0xc0000094 at 0x7b06ebc8 (DSOUND.dll+0xebc8)'. 215's i386 dsound.dll at 0x1000ebc8 = 'div DWORD PTR [esp+0x34]' (istride = pwfx->nBlockAlign) in mixer.c get_samples looping branch; 0.2.181 runs hit the same divide at DSOUND+0xeac5. LISTENER_LOCK = 1 alone did NOT stop it (a7d6cbd7 and 05d67673 ran with it). ZERO_ALIGN_GUARD is untested on device. Both switch names are in 215's dsound.dll (strings checked Dec 18)."
+    "Fallout: New Vegas, 0.2.212 iPhone18,1 and 0.2.215 iPad15,4 (logs/getHelp-212-215-2026-12-18/212_Fallout-New-Vegas_2026-12-17_5d0b920e.txt, 215_Fallout-New-Vegas_2026-12-18_a7d6cbd7.txt, _05d67673, _3ada359d): '[crash-report] 32-bit guest, exception 0xc0000094 at 0x7b06ebc8 (DSOUND.dll+0xebc8)'. 215's i386 dsound.dll at 0x1000ebc8 = 'div DWORD PTR [esp+0x34]' (istride = pwfx->nBlockAlign) in mixer.c get_samples looping branch; 0.2.181 runs hit the same divide at DSOUND+0xeac5. LISTENER_LOCK = 1 alone did NOT stop it (a7d6cbd7 and 05d67673 ran with it). Dec 20 daily run, 0.2.221 iPhone18,1 with both lines (daily/2026-12-20/logs/Fallout-New-Vegas_auto-logs_6C5A0322.txt): 8 '[dsound-guard] skip buffer 45E2EF40: pwfx 02C78F60 tag 0 ch 0 rate 0 align 0 bits 0 buflen 47654 freq 32000 state 1 flags 0x302b0' lines (format fields change between lines = the format memory was freed and reused while the buffer was still playing), no c0000094, 180 s, Quit with exit code 0. One run. Both switch names are in 215's dsound.dll (strings checked Dec 18)."
+   ]
+  },
+  {
+   "id": "dsound-null-call",
+   "fix": "dsound-free-quarantine",
+   "proof": "line",
+   "when": [
+    "crashed"
+   ],
+   "all": [
+    "exception 0xc0000005 at 0x00000000,",
+    "\\(scan\\) 0x[0-9a-fA-F]+ \\(DSOUND\\.dll\\+0x[0-9a-fA-F]+\\)"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_DSOUND_LISTENER_LOCK",
+     "value": "1",
+     "plain": "Stops the game's 3D sound updates from racing the sound mixer."
+    },
+    {
+     "key": "env.MADEIRA_DSOUND_ZERO_ALIGN_GUARD",
+     "value": "1",
+     "plain": "Skips a broken sound instead of crashing, and writes a [dsound-guard] line to the log."
+    },
+    {
+     "key": "env.MADEIRA_DSOUND_FREE_QUARANTINE",
+     "value": "1",
+     "plain": "Keeps a released sound's memory from being reused while the game still uses it."
+    }
+   ],
+   "min_build": null,
+   "say": "The game's sound mixer crashed on a sound whose memory had already been freed. The lines below turn on our sound-mixer fixes for that.",
+   "say_waiting": "The game's sound mixer crashed on a sound whose memory had already been freed. A fix is written and waiting for a Madeira build.",
+   "reason": "A released DirectSound buffer was still being mixed; its function pointer was NULL.",
+   "evidence": [
+    "Fallout: New Vegas, 0.2.221 iPhone18,1, Get Help report d2c4d4ca (daily/2026-12-20/gethelp/2026-12-20/): '[crash-report] 32-bit guest, exception 0xc0000005 at 0x00000000, thread 0x160, process FalloutNV.exe' with '(scan) 0x7ae1ebe9 (DSOUND.dll+0xebe9)' and buflen 0000ba26 on the stack, with LISTENER_LOCK + ZERO_ALIGN_GUARD on. Patterns hit only this report of 591 Get Help reports (212-221). Fix untested."
    ]
   },
   {
@@ -467,7 +503,7 @@ enum AutoTuneCore {
      "plain": "Tells the game which graphics features this chip really has, so it doesn't pick ones it can't run."
     }
    ],
-   "min_build": null,
+   "min_build": 216,
    "say": "The game crashed when iOS's graphics system refused a texture it asked for: this iPhone's graphics chip doesn't have a feature Madeira asked for. Apply the fix below, then start the game again.",
    "say_waiting": "The game crashed when iOS's graphics system refused a texture it asked for: this iPhone's graphics chip doesn't have a feature Madeira asked for. A fix is written and waiting for a Madeira build.",
    "reason": "madeira_d3d12 gives RG32Uint UAV textures 64-bit atomic usage on every GPU; A15/A16 (Apple8, not Mac) have no 64-bit texture atomics and Metal aborts at texture creation.",
@@ -625,7 +661,7 @@ enum AutoTuneCore {
      "plain": "Keeps a block of memory space free for this game's 32-bit program, which this device's smaller memory map otherwise leaves no room for."
     }
    ],
-   "min_build": null,
+   "min_build": 216,
    "say": "This game's 32-bit program could not start because this device's memory map is smaller than usual and Madeira's own code memory sat in the only place it fits. Apply the fix below, then start the game again.",
    "say_waiting": "This game's 32-bit program could not start because this device's memory map is smaller than usual and Madeira's own code memory sits in the only place it fits. A fix is written and waiting for a Madeira build; until then this game can't start on this device.",
    "reason": "On a 454 GB address map (ends 0x7180000000) the JIT pool's RW alias takes the only 4 GB slot a 32-bit guest window can use, and the free-VA rule refuses a window anyway.",
@@ -655,7 +691,7 @@ enum AutoTuneCore {
      "plain": "Lets Madeira convert graphics shaders that Apple's shader converter refuses because of the GPU wave size they ask for."
     }
    ],
-   "min_build": null,
+   "min_build": 216,
    "say": "Some of this game's graphics shaders could not be converted for the iPhone/iPad GPU because they ask for a specific GPU wave size. Apply the fix below, then start the game again. If the screen stays black, send a new report.",
    "say_waiting": "Some of this game's graphics shaders could not be converted for the iPhone/iPad GPU because they ask for a specific GPU wave size. A fix is written and waiting for a Madeira build.",
    "reason": "Apple's Metal Shader Converter refuses a DXIL shader with a [WaveSize] attribute (IRErrorCodeUnsupportedWaveSize = 6 in metal_irconverter.h); the pipeline is never made. Apple GPUs run 32-wide, so the fix drops a WaveSize that allows 32 and converts again. Whether the refused shaders cause the black screen is NOT proven.",
@@ -770,7 +806,8 @@ enum AutoTuneCore {
     "\\[wr-strip\\] mprotect\\([^)]*, 7\\) FAILED errno=13"
    ],
    "none": [
-    "MADEIRA_HEAL_HOST_PAGE_PROT=0"
+    "MADEIRA_HEAL_HOST_PAGE_PROT=0",
+    "^(?:Madeira build|Build): Madeira Nightly 0\\.2\\.(?:219|2[2-9][0-9])\\b"
    ],
    "lines": [
     {
@@ -781,7 +818,7 @@ enum AutoTuneCore {
    ],
    "min_build": 212,
    "say": "The game stopped while loading one of its own files at start, because Madeira tried to make a piece of memory writable in a way this device does not allow. Apply the fix below, then start the game again. If it still closes, send a new report.",
-   "reason": "A 32-bit game DLL (FFXIII: bink2w32.dll in DllMain) writes to its own WRITECOPY data page (Wine vprot 0x29, wants prot 3). Its 16 KB host page also holds an exec page (vprot 0x25), so heal-host-prot (ml-erE251, default on) asks mprotect for the union, 7 (RWX); the region's max protection is 3 (no X), so iOS refuses with EACCES (errno 13) and the write becomes c0000005. With env.MADEIRA_HEAL_HOST_PAGE_PROT = 0 the heal asks for the faulting page's own prot 3, which the region allows. The switch is read in the same function that prints the [heal-host-prot] ml-erE251 line, so any build that logs that line (212 does) has the off line. Side effect: the whole 16 KB host page becomes writable, as it was before ml-erE251. Untested on device.",
+   "reason": "A 32-bit game DLL (FFXIII: bink2w32.dll in DllMain) writes to its own WRITECOPY data page (Wine vprot 0x29, wants prot 3). Its 16 KB host page also holds an exec page (vprot 0x25), so heal-host-prot (ml-erE251, default on) asks mprotect for the union, 7 (RWX); the region's max protection is 3 (no X), so iOS refuses with EACCES (errno 13) and the write becomes c0000005. With env.MADEIRA_HEAL_HOST_PAGE_PROT = 0 the heal asks for the faulting page's own prot 3, which the region allows. The switch is read in the same function that prints the [heal-host-prot] ml-erE251 line, so any build that logs that line (212 does) has the off line. Side effect: the whole 16 KB host page becomes writable, as it was before ml-erE251. Untested on device. (Dec 21: this rule is for builds before 219; builds 219+ get ffxiii-wr-strip-noexec, the code fix for the same log lines.)",
    "evidence": [
     "logs/getHelp-212-215-2026-12-18/212_FINAL-FANTASY-XIII_2026-12-18_3ac75643.txt (212, iPhone18,3, 32-bit ffxiiiimg.exe): '[heal-host-prot] ml-erE251 wr-strip addr=0x717aa21000 4K-page prot=3 host-page prot=7: using the host-page prot', 'bus_handler [wr-strip] mprotect(0x717aa20000, 7) FAILED errno=13', '[bus-rgn]   region=0x717a9e0000+0x44000 prot=1 max=3', 'loader_init \"bink2w32.dll\" failed to initialize, aborting'. Same in _c5de7a34 (addr 0x717a681000). Pattern checked on all 149 Get Help reports and the 396 automatic reports of Dec 18: hits only these 2 FFXIII logs. Older FFXIII report (Discord Nov 20, build 0.2.0, before ml-erE251) got past this to the game's 'Could not secure sufficient VRAM' box, so this is likely a regression from ml-erE251 (unproven: no 0.2.0 log saved)."
    ]
@@ -869,7 +906,8 @@ enum AutoTuneCore {
     {
      "key": "pool-split",
      "value": "1",
-     "plain": "Lets translated-code memory use the space on both sides of the main thread's stack."
+     "plain": "Lets translated-code memory use the space on both sides of the main thread's stack.",
+     "min_build": 0
     },
     {
      "key": "pool-pair-below",
@@ -887,7 +925,7 @@ enum AutoTuneCore {
      "plain": "Also uses the free space between those regions."
     }
    ],
-   "min_build": null,
+   "min_build": 216,
    "say": "Madeira's translated-code memory was only about 450-490 MB for this game, so system files stopped loading. Apply the fix below, then start the game again.",
    "say_waiting": "Madeira's translated-code memory was only about 450-490 MB for this game, so system files stopped loading. A fix is waiting for the next Madeira build.",
    "reason": "The split pool took two runs above the exe window (160+288 / 192+272 MB) while a 304-336 MB run below the window went unused: pool-pair-below is tried only when no pair above exists (StikJITHelper.swift 215, 'if pairA == nil && pairBelowOn'). pool-pair-below-wins lets the below pair replace a smaller above pair; model (pending-prs/pool-pair-below-wins/test) gives 624 / 576 MB, more with pool-mid. pool-pair-below + pool-mid worked on RE Requiem 188 iPhone ('[pool-pair-below] A=0x12e10c000+272MB below the window, B=0x16b814000+320MB above it, total=592MB', games/pages/resident-evil-requiem.notes.md). Untested for this game.",
@@ -920,17 +958,302 @@ enum AutoTuneCore {
      "plain": "Keeps the memory space the game's 388 MB program file must load into, so nothing else takes it first."
     }
    ],
-   "min_build": null,
+   "min_build": 216,
    "say": "The game's program file (388 MB) has to load at one fixed address, and something else took part of that space first. Apply the fix below, then close Madeira fully (swipe it away), open it again and start this game first.",
    "say_waiting": "The game's program file (388 MB) has to load at one fixed address, and something else took part of that space first. A fix is waiting for the next Madeira build. Until then, close Madeira fully (swipe it away), open it again and start this game first.",
    "reason": "LotDK's exe is 388 MB, relocations stripped (charact 0x23), base 0x140000000. Madeira unmaps its early placeholder above the 128 MB window before widening the window, and a 4 MB malloc region took 0x148000000. exe-window-carve keeps the window's part of the placeholder instead (pending-prs/exe-window-carve). Whether the region was taken in the gap or after an earlier launch in the same app run is unproven. Untested on device.",
    "evidence": [
     "logs/getHelp-212-215-2026-12-18/215_LEGOBatmanLotDK-Win64-Shipping_2026-12-18_234f047c.txt (0.2.215, iPhone17,3): '[exe-window] could NOT widen the window to 400MB (kr=3): something already holds [0x148000000,0x159000000)', '[exe-window] ml-er4: first blocker in [0x148000000,0x159000000): region 0x148000000+4096KB prot=3/7 user_tag=2 share=2', 'ml985: preferred base 0x140000000+0x18389000 REFUSED status=0xc0000018 ... charact=0x23', 'wine: failed to create main module ... status c0000018'."
    ]
+  },
+  {
+   "id": "bioshock-freed-view-read",
+   "fix": "config-only (existing switch MADEIRA_FREE_DELAY_MS)",
+   "proof": "line",
+   "when": [
+    "crashed"
+   ],
+   "all": [
+    "Bioshock\\.exe\\+0x3f158d",
+    "access violation: read of 0x06325d88"
+   ],
+   "none": [
+    "MADEIRA_FREE_DELAY_MS"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_FREE_DELAY_MS",
+     "value": "5000",
+     "plain": "Memory BioShock gives back stays readable for 5 seconds, so the game's late read of a block it already freed does not crash."
+    }
+   ],
+   "min_build": 218,
+   "say": "BioShock reads a 4 MB block of memory about 2 seconds after it gave that block back, and that read crashed it before its window showed. Apply the fix below, which keeps freed blocks readable for a few seconds, then start the game again. If it still closes, send a new report.",
+   "reason": "Game thread creates a 0x411000 view, frees it ~1.9 s later, then reads inside it at Bioshock.exe+0x3f158d. MADEIRA_FREE_DELAY_MS keeps whole-view releases of private 1-16 MB allocations mapped for N ms (Ghost of Tsushima hold, 2000 tested there). 5000 gives margin over the 1.9-1.92 s gap. Untested on BioShock. The -dx9 crash at +0x3f1749 is not covered (cause unproven).",
+   "evidence": [
+    "games/bioshock/logs/221_BioShock-2007_iPhone18-1_2026-12-20.txt (221, iPhone18,1, free-origin32 on): '[fault-rgn]   history: view 0x7a06130000+0x411000 protect=0x23 DELETED by tid 00fc 1920 ms ago', '... CREATED by tid 00fc 2661 ms ago', crash '[crash-report] 32-bit guest, exception 0xc0000005 at 0x10cf158d (Bioshock.exe+0x3f158d)' / 'access violation: read of 0x06325d88' (inside that view). Same in logs/scan-2026-12-19/wrapped/BioShock-2007-_help-zip_1cabe20f.txt (216, DELETED 1904 ms ago) and all 3 no-dx9 212 Get Help reports."
+   ]
+  },
+  {
+   "id": "launcher-exits-child-runs",
+   "fix": "daily-1220-lists (config only, existing switch MADEIRA_WAIT_CHILDREN)",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "stuck"
+   ],
+   "all": [
+    "\\[WineProc\\] the main process exited while \\d+ child process\\(es\\) it started still run \\((?:(?:services|rpcss|conhost|dockhost|steamservice|steam|steamwebhelper|crashpad_handler|unitycrashhandler64|unitycrashhandler32)\\.exe )*(?!(?:services|rpcss|conhost|dockhost|steamservice|steam|steamwebhelper|crashpad_handler|unitycrashhandler64|unitycrashhandler32)\\.exe[ )])[^ )]+\\.exe"
+   ],
+   "none": [
+    "\\[game-cfg\\][^\\n]*MADEIRA_WAIT_CHILDREN=1"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_WAIT_CHILDREN",
+     "value": "1",
+     "plain": "Keeps the game running when its launcher starts the real game program and then closes."
+    }
+   ],
+   "min_build": 0,
+   "say": "This game's launcher started the real game program and then closed, and Madeira ended the session with it. The line below keeps the session open while the game program runs. Apply it, then start the game again.",
+   "reason": "Proven per log: '[WineProc] the main process exited while N child process(es) it started still run (<game child>); the session ends with it'. That the game then runs is not device-tested.",
+   "evidence": [
+    "daily/2026-12-20/logs/plutonium_run-logs_C3FC4A08.txt (216, iPhone18,1): '... still run (plutonium-launcher-win32.exe); the session ends with it'",
+    "daily/2026-12-20/logs/A-Simple-Life-with-My-Unobtrusive-Sister_auto-logs_766E88FC.txt (216, iPad17,1): Game.exe starts bin\\nw.exe and exits; '... still run (nw.exe)'",
+    "daily/2026-12-20/logs/Minecraft-Dungeons_auto-logs_35F6F2C9.txt (221): '... still run (services.exe dungeons-win64-shipping.exe)'",
+    "Pattern checked on all 249 Dec 20 daily-run logs: 8 hits (the 3 above, Game.exe of the same itch game, RobloxStudioInstaller, Saint Seiya Soldiers' Soul, fut12go x2); the 25 logs whose only children are services/rpcss/conhost/dockhost/steamservice are left out."
+   ]
+  },
+  {
+   "id": "dotnet-wb-patch-assert",
+   "fix": "daily-1220-lists (s&box list v2; config only)",
+   "proof": "line",
+   "when": [
+    "crashed"
+   ],
+   "all": [
+    "0xf0f0f0f0f0f0f0f0 == \\*\\(UINT64\\*\\)patchLocation"
+   ],
+   "none": [
+    "\\[game-cfg\\][^\\n]*DOTNET_EnableWriteXorExecute=0"
+   ],
+   "lines": [
+    {
+     "key": "env.DOTNET_EnableWriteXorExecute",
+     "value": "0",
+     "plain": "Turns off a .NET memory protection mode that fails at start here."
+    }
+   ],
+   "min_build": 0,
+   "say": "The game's .NET runtime stopped on an internal check while it set itself up. The line below turns off the .NET mode that trips it. Apply it, then start the game again.",
+   "reason": "Proven wall: 'CLR: Assert failure ... 0xf0f0f0f0f0f0f0f0 == *(UINT64*)patchLocation. File: ...writebarriermanager.cpp:402', c0000602. Same file's other placeholder assert (rule dotnet-wxe-assert) went away with this line; for this assert the line is untested.",
+   "evidence": [
+    "daily/2026-12-20/logs/sbox_run-logs_4EF79A2E.txt (216, s&box): the assert after the installers pass. Pattern checked on all 249 Dec 20 logs: 1 hit (this one)."
+   ]
+  },
+  {
+   "id": "cpu-count-override-random-fail",
+   "fix": "cpu-count-random (config only until the build with it is out)",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "platform\\.cpp \\(1026\\) : (?:bRtlGenRandomOK|Fatal assert; application exiting)",
+    "\"cpuCount\" : [0-9]+"
+   ],
+   "none": [
+    "MADEIRA_CPU_COUNT_RANDOM"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_CPU_COUNT_RANDOM",
+     "value": "1",
+     "plain": "Lets the game's random-number call work even though this game's CPU core count is set below the device's real count."
+    }
+   ],
+   "min_build": 0,
+   "say": "This game has its CPU cores reported set to a number below what the device really has, which makes Windows' random-number call fail, so Steam stops itself (the log has \"Fatal assert; application exiting\"). Open Game details for this game, set CPU cores reported back to Automatic, and start the game again. The line below also fixes it with the setting left as it is.",
+   "reason": "Proven in the source and in 4 Forza Horizon 5 player reports on 212 (pending-prs/cpu-count-random README): with a CPU count override below the host core count, RtlGenRandom's query is sized for the override but the host returns data for its own count (STATUS_INFO_LENGTH_MISMATCH), the call returns FALSE and Steam's tier0 asserts at platform.cpp line 1026. Any Steam game can hit it. Fix on by default in rev 2 (queued); the Automatic setting works now.",
+   "evidence": [
+    "logs/forza-horizon-5-212-2026-12-21/919649f5.txt, defadb52.txt, f8353dd0.txt (0.2.212 Forza Horizon 5 player reports): '\"cpuCount\" : 6' in the game entry and 'OutputDebugStringA: \"src\\\\tier0\\\\platform.cpp (1026) : Fatal assert; application exiting.\"'. The fourth report (cdc585f1) has no cpuCount line and is not matched."
+   ],
+   "say_waiting": "This game has its CPU cores reported set to a number below what the device really has, which makes Windows' random-number call fail, so Steam stops itself (the log has \"Fatal assert; application exiting\"). Open Game details for this game, set CPU cores reported back to Automatic, and start the game again; that works on your Madeira.",
+   "lead_when_held": true
+  },
+  {
+   "id": "servant-lake-unity-vmeta",
+   "fix": "ignore-volatile-metadata (existing per-game switch, [fex-vmeta], in every build since 184)",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "ServantOfTheLake\\.exe",
+    "Blitter is already initialized|RankException: Only single dimension arrays|IndexOutOfRangeException|Unhandled page fault on (?:read|write|execute) access"
+   ],
+   "none": [
+    "\\[fex-vmeta\\]",
+    "ignore-volatile-metadata ?= ?1"
+   ],
+   "lines": [
+    {
+     "key": "ignore-volatile-metadata",
+     "value": "1",
+     "plain": "Makes the game's Unity code keep the strict memory order it was written for, instead of the faster loose order that can scramble its data."
+    }
+   ],
+   "min_build": 0,
+   "say": "Servant of the Lake's Unity code runs with a loose memory order on Madeira, and its startup data gets scrambled: you see only the cursor, or it closes after a few seconds. Apply the line below, then start the game again. If it still shows only the cursor or closes, send a new report.",
+   "reason": "UnityPlayer.dll (16580 entries) and GameAssembly.dll (2562) carry PE volatile metadata, so FEX orders only the listed accesses and runs the rest relaxed. Every run on 215 and 221 fails early in IL2CPP code in a different way (RankException, IndexOutOfRangeException 'index + length > size' and 'outside the bounds', read of 0x11, execute of a heap address), then Unity's URP Blitter init throws every frame (cursor only). Different random failures in the same place fit relaxed ordering (precedent: CS2 tier0 CTSQueue, fixed by stripping metadata, our cs2-volatile-metadata). ignore-volatile-metadata = 1 clears the metadata so FEX's TSO covers the whole image. UNTESTED on this game.",
+   "evidence": [
+    "logs/servant-of-the-lake-221-2026-12-20/run-logs-1F1F7BE9/game-run.txt (221, iPad16,8, player MD-N477-9M): line 12481 'D 100 Loaded volatile metadata for 71EF640000: 16580 entries' (UnityPlayer.dll at 71EF640000, line 12479), line 13879 'D 100 Loaded volatile metadata for 71E9660000: 2562 entries' (GameAssembly.dll, line 13878), line 1980/12399 'FEX: TSO config tso=true halfbar=true', line 17026 '[guest-log] #3 tid=0100 IndexOutOfRangeException: Index was outside the bounds of the array.', line 17045 '[guest-log] #4 tid=0100 Exception: Blitter is already initialized.'",
+    "logs/servant-of-the-lake-221-2026-12-20/auto-logs-15099EF2/earlier-run.txt: line 18038 'IndexOutOfRangeException: index + length > size' then line 18086 Blitter.",
+    "logs/getHelp-212-215-2026-12-18/215_Servant-of-the-Lake_*: c4ef1ac7/d4308b5d 'RankException: Only single dimension arrays are supported here.' then Blitter; 1226905c/5f2f6d26 'page fault on execute access to 0000007081d81280' from GameAssembly.dll+0x5bf49b; auto-crash 4bd122af 'read access to 0000000000000011 at address 00000071EA971FC9'."
+   ]
+  },
+  {
+   "id": "spaceengine-old-opengl-zink",
+   "fix": "wmgl-4-8-1",
+   "proof": "fix",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "SpaceEngine",
+    "CRITICAL ERROR: Old OpenGL version \\(4\\.1 \\(Core Profile\\) Mesa"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_GL_BACKEND",
+     "value": "wmgl",
+     "plain": "Runs SpaceEngine's OpenGL on WineMetalGL (OpenGL 4.6) instead of the default driver, which only offers 4.1."
+    }
+   ],
+   "min_build": 0,
+   "say": "SpaceEngine closed itself because Madeira's default OpenGL driver only offers OpenGL 4.1 and the game needs newer. The line below switches it to WineMetalGL (OpenGL 4.6). Apply it and start the game again.",
+   "reason": "The game's own log says its OpenGL version is too old on Zink (4.1 core).",
+   "evidence": [
+    "logs/players/spaceengine-2026-12-18/SpaceEngine.exe-2026-12-19_21-56-51.txt (216, iPad15,7): '[guest-log] #5 tid=00f8 [MT] CRITICAL ERROR: Old OpenGL version (4.1 (Core Profile) Mesa 25.0.7).' then a 'Critical error' box, exit 0.",
+    "Same player, same build, with env.MADEIRA_GL_BACKEND = wmgl (SpaceEngine.exe-2026-12-19_22-33-07.txt): 'wmgl: test context says A16 GPU (WineMetalGL) | 4.6.0 WineMetalGL Core Profile', game log 'Renderer: A16 GPU (WineMetalGL)', no Old OpenGL line, catalogs load."
+   ]
+  },
+  {
+   "id": "spaceengine-memory-trace",
+   "fix": "mem-breakdown",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed"
+   ],
+   "all": [
+    "SpaceEngine",
+    "MADEIRA_GL_BACKEND=wmgl",
+    "iOS memory warning #\\d+: \\d+ MB in use, \\d+ MB left before iOS ends Madeira"
+   ],
+   "none": [
+    "\\[mem-bd\\]",
+    "MADEIRA_MEM_BREAKDOWN=1"
+   ],
+   "lines": [
+    {
+     "key": "swap-mb",
+     "value": "8192",
+     "min_build": 0,
+     "plain": "Lets Madeira move up to 8 GB of the game's memory into a file."
+    },
+    {
+     "key": "swap-mode",
+     "value": "2",
+     "min_build": 0,
+     "plain": "Puts the game's whole memory blocks into that file, not only the large ones."
+    },
+    {
+     "key": "env.MADEIRA_MEM_BREAKDOWN",
+     "value": "1",
+     "plain": "Records what is filling the memory (graphics or game data) in the log, so the next fix can target it. Logging only."
+    }
+   ],
+   "min_build": 223,
+   "say": "SpaceEngine loads, then runs out of the iPad's memory before the first frame, so iOS closes Madeira. Nobody knows yet what fills that memory. The lines below keep the swap file on and add a recording of what uses the memory. Apply them, start SpaceEngine once, and send the new report with Get Help.",
+   "reason": "With WineMetalGL and swap on, SpaceEngine still reaches the ~4 GB iPad limit before a frame (221, Dec 20, 5 runs); the cause is unknown, the mem-breakdown trace (223+) records it.",
+   "evidence": [
+    "logs/players/spaceengine-2026-12-18/SpaceEngine-log2-221-2026-12-20_12-05-35.txt (221, iPad15,7, wmgl + swap-mb 8192): '[12:06:18.516] [INFO] [app] iOS memory warning #1: 3313 MB in use, 780 MB left before iOS ends Madeira | mem-split: donor 0/0 MB (0 guarded), swap file 1316 MB', fpMB 3786, log ends 12:06:19.",
+    "logs/players/spaceengine-2026-12-18/SpaceEngine-221-2026-12-20_16-04-run-ramreserve3072.txt: '[16:06:33.649] ... iOS memory warning #1: 3384 MB in use, 711 MB left' (ram-reserve-mb 3072, BC_ASTC 255), peak 3941, no frames."
+   ]
+  },
+  {
+   "id": "ffxiii-wr-strip-noexec",
+   "fix": "wr-strip-noexec (code fix in builds 219+, off unless the game's config turns it on)",
+   "proof": "line",
+   "when": [
+    "crashed"
+   ],
+   "all": [
+    "\\[heal-host-prot\\] ml-erE251 wr-strip [^\\n]*4K-page prot=3 host-page prot=7",
+    "\\[wr-strip\\] mprotect\\([^)]*, 7\\) FAILED errno=13",
+    "^(?:Madeira build|Build): Madeira Nightly 0\\.2\\.(?:219|2[2-9][0-9])\\b"
+   ],
+   "none": [
+    "\\[game-cfg\\][^\\n]*MADEIRA_WR_STRIP_NOEXEC=1",
+    "\\[game-fixes-auto\\][^\\n]*MADEIRA_WR_STRIP_NOEXEC=1"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_WR_STRIP_NOEXEC",
+     "value": "1",
+     "plain": "When one of the game's own files writes to its memory, Madeira asks this device for writable memory without the execute permission it refuses."
+    }
+   ],
+   "min_build": 219,
+   "say": "The game stopped while loading one of its own files (bink2w32.dll) at start, because Madeira asked this device for memory with a permission it refuses. Apply the line below, then start the game again. It is a test fix, not yet proven on a device. If it still closes, send a new report.",
+   "say_waiting": "The game stopped while loading one of its own files (bink2w32.dll) at start, because Madeira asked this device for memory with a permission it refuses.",
+   "lead_when_held": true,
+   "reason": "The log lines show the failed request: heal-host-prot asks mprotect for 7 (read, write, execute) on a 16 KB host page whose region allows at most 3, iOS answers errno 13, and bink2w32.dll fails to initialize. env.MADEIRA_WR_STRIP_NOEXEC = 1 (pending-prs/wr-strip-noexec, in builds 219 and newer, in the public build 224 OFF unless the game's config sets it per builds/224 VERIFIED.md) retries once with read and write when the region's maximum has no execute. Not device-tested; the fix is NOT turned on by itself in any public build. (Dec 21, from the build thread's code read of 224, not yet seen in a log: with MADEIRA_GAME_FIXES_AUTO on, 224 may turn this switch on by itself for FFXIII and log '[game-fixes-auto] for this game ON: ... MADEIRA_WR_STRIP_NOEXEC=1'; then the rule stays quiet so the report goes to the team.)",
+   "evidence": [
+    "logs/players/ffxiii-216/madeira-log-6-iphone19-4.txt (216, iPhone19,4, ffxiiiimg.exe): '[heal-host-prot] ml-erE251 wr-strip addr=0x727b2e1000 4K-page prot=3 host-page prot=7', '[wr-strip] mprotect(0x727b2e0000, 7) FAILED errno=13 — falling to AV', 'loader_init \"bink2w32.dll\" failed to initialize, aborting'; logs/players/ffxiii-216/ffxiii-221-iphone19-4-auto-39DC3883.txt (221) has the same mprotect line."
+   ]
+  },
+  {
+   "id": "pacific-drive-dx12-black",
+   "fix": "pacific-drive-dx11 (config only, existing switch MADEIRA_CHILD_ARGS; the game's own -dx11 launch option)",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "PenDriverPro-Win64-Shipping\\.exe",
+    "\\[madeira-d3d12\\]"
+   ],
+   "none": [
+    "\\[game-cfg\\][^\\n]*MADEIRA_CHILD_ARGS=[^\\n]*PenDriverPro[^\\n]*-dx11",
+    "PenDriverPro[^\\n]*\\s-dx11\\b"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_CHILD_ARGS",
+     "value": "PenDriverPro-Win64-Shipping.exe -dx11",
+     "plain": "Starts Pacific Drive in its DirectX 11 mode, the mode players report shows a picture."
+    }
+   ],
+   "min_build": 0,
+   "say": "Pacific Drive started in its DirectX 12 mode, where players report a black screen. Players report it runs in DirectX 11 mode. The line below starts it in that mode, also when you start it from the Desktop entry. Apply it, then start the game again. If the screen stays black, send a new report.",
+   "reason": "Player report (llama, Discord #game-compatibility, Dec 21, 221, iPhone19,3): black screen unless -dx11, 20-25 fps with -dx11. llama's 221 log shows the DX12 run through madeira-d3d12 ('device created: madeira-d3d12') presenting frames, so the cause of the black screen is unproven. The line works through MADEIRA_CHILD_ARGS (ntdll, in 221) and is not device-tested in this form; the same -dx11 typed as Steam's launch option is what the player tested. Builds after 221 add it to Pacific Drive's recommended list (pending-prs/pacific-drive-dx11).",
+   "evidence": [
+    "games/pacific-drive/logs/llama-221-iphone19-3-dx12_run-logs-killed_05E3AB65.txt (221, iPhone19,3): PenDriverPro.exe starts 'PenDriverPro\\Binaries\\Win64\\PenDriverPro-Win64-Shipping.exe' with no -dx11; '[madeira-d3d12] device created: madeira-d3d12 M2 Dec 19 2026'; same lines in llama-221-iphone19-3-dx12_report_05E3AB65.txt. Discord post https://discord.com/channels/1547691914373898270/1584475862017904730."
+   ]
   }
  ],
  "not_ruled": {
-  "bioshock-3f158d-3f1749": "BioShock (7670) 212 iPhone: game AV at Bioshock.exe+0x3f158d (read 0x06325d88) and +0x3f1749 with -dx9 (read 0xca63cf50, esi=c69fe000 above 2 GB). Cause unproven (leads: forced 4 GB ceiling for a non-LAA exe, A/B env.MADEIRA_LAA = 0; or bad package data). No rule until a full log proves it. games/pages/bioshock.notes.md (Dec 18).",
   "_note": "Build 212's 15 new switches (Dec 16): none has a log line that proves a game needs it, so none is a rule. Re-check when a log shows the symptom.",
   "env.MADEIRA_MCD_FIXES": "Minecraft Dungeons only, by game name; no log line recorded.",
   "env.MADEIRA_FWTABLE_TOUCH": "experimental (BO3/OW2/RE Requiem anti-tamper); no proving line.",
@@ -947,7 +1270,8 @@ enum AutoTuneCore {
   "env.MADEIRA_GAMEDIR_DLL_LOG": "log only.",
   "env.MADEIRA_KEY_BAR": "app feature, not a fix.",
   "env.MADEIRA_WILL_IT_RUN": "app feature, not a fix.",
-  "mcd-list-v2 (env.MADEIRA_OPTIN_DLLS = mfplay, MADEIRA_WG_64BIT = 1, MADEIRA_X64_IMAGE_NOCOPY = 1 for Minecraft Dungeons)": "Not a rule: Dungeons 212 runs with MCD_FIXES = 1 log 'L\"mfplay.dll\" status=c0000135' then 'D3DRHI->GetFactory()->CreateSwapChain(...) failed' (03b800c4, 443a0681), but no line proves mfplay causes the swap-chain fatal. The lines go in the game's recommended list v2 instead (pending-prs/mcd-list-v2, from PR #677's tested list)."
+  "mcd-list-v2 (env.MADEIRA_OPTIN_DLLS = mfplay, MADEIRA_WG_64BIT = 1, MADEIRA_X64_IMAGE_NOCOPY = 1 for Minecraft Dungeons)": "Not a rule: Dungeons 212 runs with MCD_FIXES = 1 log 'L\"mfplay.dll\" status=c0000135' then 'D3DRHI->GetFactory()->CreateSwapChain(...) failed' (03b800c4, 443a0681), but no line proves mfplay causes the swap-chain fatal. The lines go in the game's recommended list v2 instead (pending-prs/mcd-list-v2, from PR #677's tested list).",
+  "bioshock-3f1749-dx9": "BioShock -dx9 crash at Bioshock.exe+0x3f1749 (read 0xca63cf50, esi=c69fe000): cause unproven, no rule (Dec 20)."
  }
 }
 """##

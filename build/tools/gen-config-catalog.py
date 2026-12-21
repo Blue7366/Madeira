@@ -68,6 +68,9 @@ OVERLAY = {
         "note": 'Off unless set to 1.'},
     "env.MADEIRA_RECORD_READBACK": {"category": 'Wine core', "title": 'Read Steam records back after writing', "kind": "bool", "default": '0',
         "note": 'Off unless set to 1.'},
+    # wine12rc2-mf-winhttp (Dec 21 2026): 16 upstream Wine 12.0-rc2 commits (Media Foundation, winegstreamer, winhttp), picked by emrah1818.
+    "env.MADEIRA_WINE12_FIXES": {"category": 'Wine core', "title": 'Wine 12.0-rc2 video and web fixes', "kind": "bool", "default": '0',
+        "note": 'Off unless set to 1. 1: Media Foundation draining and end-of-stream fixes (videos, cutscenes), winegstreamer IAMStreamSelect::Enable, winhttp infinite default receive timeout and Content-Length removal for compressed replies, as in Wine 12.0-rc2. Turned on in the lists of the games it was tested with.'},
     "env.MADEIRA_MCD_FIXES": {"category": 'Wine core', "title": 'Minecraft Dungeons guards', "kind": "bool", "default": '0',
         "note": 'Off unless set to 1.'},
     "env.MADEIRA_STEAM_UPDATE_HOLD": {"category": 'App & front end', "title": 'Hold Steam updates', "kind": "bool", "default": '0',
@@ -121,6 +124,9 @@ OVERLAY = {
     # (fix-toggles) app/Madeira/GameFixToggles.swift, app/Madeira/Library.swift.
     "env.MADEIRA_FIX_TOGGLES": {"category": "App & front end", "title": "New fixes as switches on the game page", "kind": "bool", "default": "1",
                 "note": "On by default. 0 turns it off. The game page's Fixes list starts with 'New fixes for this game': one switch per fix written for that game that this build has, named by the problem. A switch writes the fix's lines into the game's own config; off takes them out. A card under Play and 'N new' on the Fixes row point to fixes the player hasn't opened yet. 0: none of this."},
+    # (game-fixes-auto) app/Madeira/TestDefaults.swift, app/Madeira/GameFixToggles.swift.
+    "env.MADEIRA_GAME_FIXES_AUTO": {"category": "App & front end", "title": "Turn on each game's own fixes by itself", "kind": "bool", "default": "1",
+                "note": "On by default (Cameron, Dec 20). 0 turns it off. At each launch, in every build, the fixes written for a game (its exe name or Steam id) are turned on for that game only: never traces, never for other games. A line in madeira.cfg or in the game's own config wins (env.NAME = 0 turns one fix off for that game), and the team's kill list wins. The game page does not show a switch for a fix this already turns on. Log: [game-fixes-auto]."},
     # (auto-fix-log-rules) app/Madeira/AutoTune.swift, app/Madeira/AutoTuneCore.swift.
     "env.MADEIRA_AUTO_FIX_LOG_RULES": {"category": "App & front end", "title": "Auto-fix also uses Get Help's log rules", "kind": "bool", "default": "1",
                 "note": "Default on (Cameron, Dec 18). Auto-fix also knows Get Help's log-line rules (fixbook/log-rules.json, copied into the build), with the same safety: the same line twice, a trial start, kept only if the game got further, else taken out. Only rules whose fix was device-tested may be applied by itself (and only with env.MADEIRA_AUTO_FIX_SELF on); the rest wait for the Fix this game tap. Rules for a later build or no build are left out. 0: only the built-in rules."},
@@ -956,6 +962,10 @@ OVERLAY = {
                 "note": "[ctl-threshold] on (default): a stick zone can hold one extra action past a set point. 0: no row, nothing sent."},
     "env.MADEIRA_GYRO_BUTTONS": {"category": "Controllers", "title": "Gyro aim: more activation buttons and a touch Gyro button", "kind": "bool", "default": "1",
                 "note": "[ctl-gyro-button] on (default): RT, A, B, X, Y, L3, R3 and an on-screen Gyro button can turn gyro aim on. 0: new choices hidden; a saved new choice acts as Always."},
+    "env.MADEIRA_PAD_LATCH": {"category": "Windows, display & input", "title": "Touch controls: Latch on controller buttons", "kind": "bool", "default": "1",
+                "note": "[pad-latch] On (default): controller buttons (A, B, LB, RT, D-pad arrows, Start...) offer 'Latch (tap on, tap off)': one tap holds the button, the next lets go. Sticks never latch. 0: not offered; saved ones act as plain buttons."},
+    "env.MADEIRA_TOUCH_DPAD8": {"category": "Windows, display & input", "title": "Touch controls: 8-way D-pad", "kind": "bool", "default": "1",
+                "note": "[touch-dpad8] On (default): the Controller list offers '8-way', one round D-pad that also presses diagonals (two D-pad buttons at once) and lets the thumb roll between directions. 0: not offered; saved ones still work."},
     "env.MADEIRA_BUTTON_DRAG": {"category": "Windows, display & input", "title": "Touch controls: drag with a held button", "kind": "bool", "default": "0",
                 "note": "[ctl-button-drag] Off by default. 1: key and mouse buttons offer 'Drag moves the mouse': hold L or R and slide to drag with it pressed."},
     "env.MADEIRA_BUTTON_SIZE_TOOLS": {"category": "Windows, display & input", "title": "Touch controls: typed size, same size as, duplicate", "kind": "bool", "default": "0",
@@ -1080,7 +1090,10 @@ OVERLAY = {
     "vram-mb": {"title": "Video memory budget (MB)", "category": "Direct3D 9/10/11 (DXMT)",
                 "note": "ml1095: madeira.cfg vram-mb = N"},
     "pool": { "category": "Memory & JIT pool","title": "JIT pool size (MB)"},
-    "totalphys": { "category": "Memory & JIT pool","title": "Reported physical memory (MB)"},
+    "totalphys": { "category": "Memory & JIT pool","title": "Reported physical memory (MB)",
+                "note": "ml1095: madeira.cfg totalphys = N. 0 (default): Madeira's memory limit. N: Windows programs are told "
+                        "N MB of physical memory, above the device's RAM too (totalphys-raise), for a game that refuses "
+                        "to start below its minimum. Only the number changes."},
     "eco": { "note": 'Runs guest threads at a lower iOS QoS class so the system favours efficiency and saves power; can cost speed. Class chosen by eco-qos.',"title": "Eco scheduling"},
     "eco-qos": {"title": "Eco QoS class", "kind": "choice", "note": "The QoS class guest threads run at while eco is on.",
                 "choices": [("", "Utility (default)"), ("background", "Background"), ("initiated", "User initiated")]},
@@ -1134,9 +1147,9 @@ OVERLAY = {
                                        "d3d11-package / d3d12-package lines are used. 0: the section is hidden and the lines are ignored."},
     "vulkan": {"category": "Vulkan routes", "title": "Vulkan library (x64)", "kind": "choice",
                "choices": [("", "Off, MoltenVK with d3d12 = vkd3d or d3d11 = dxvk"), ("moltenvk", "MoltenVK"),
-                           ("kosmickrisp", "KosmicKrisp"), ("off", "Off")],
+                           ("kosmickrisp", "KosmicKrisp"), ("metalvulkan", "MetalVulkan 14.0 (BOR1NG)"), ("off", "Off")],
                "note": "The Vulkan driver Wine's winevulkan loads: moltenvk = gl/libMoltenVK.dylib (the one Zink uses), "
-                       "kosmickrisp = gl/libvulkan_kosmickrisp.dylib, or a .dylib path (absolute or bundle-relative). "
+                       "kosmickrisp = gl/libvulkan_kosmickrisp.dylib, metalvulkan = gl/libvulkan_metalvulkan.dylib (MetalVulkan 14.0 by BOR1NG, AGPL-3.0; env.MADEIRA_METALVULKAN = 0 uses MoltenVK instead), or a .dylib path (absolute or bundle-relative). "
                        "Setting it turns Vulkan on for x64 programs (vulkan-1.dll and winevulkan.dll in the prefix); "
                        "unset, Vulkan is off unless d3d12 = vkd3d or d3d11 = dxvk. Read at session start; also from a "
                        "game's own lines."},
@@ -1176,7 +1189,7 @@ OVERLAY = {
                        "KosmicKrisp (gl/libvulkan_kosmickrisp.dylib); any other value is a .dylib name in the gl "
                        "folder or an absolute path. env.MADEIRA_GL_VULKAN is the fallback. Read when a program "
                        "first creates an OpenGL context; the log says \"ml1344 zink Vulkan library: ...\".",
-               "choices": [("", "MoltenVK (default)"), ("moltenvk", "MoltenVK"), ("kosmickrisp", "KosmicKrisp")]},
+               "choices": [("", "MoltenVK (default)"), ("moltenvk", "MoltenVK"), ("kosmickrisp", "KosmicKrisp"), ("metalvulkan", "MetalVulkan 14.0 (BOR1NG)")]},
     # Read by DXMT's DXGI (dxmt/src/dxgi/dxgi_swapchain_vk.cpp, ml1320).
     "env.MADEIRA_DXGI_VK_SWAPCHAIN": {"category": "Vulkan routes", "title": "DXGI swapchains for vkd3d-proton",
                "kind": "bool", "default": "1",
@@ -1416,6 +1429,13 @@ OVERLAY = {
                         "figure). Below 400 (e.g. 300) Chromium reports critical memory pressure every 5 s and purges "
                         "caches and garbage; 400-999 (e.g. 900), moderate every 10 s. Independent of avail-phys. Set it "
                         "in the game's own file; read at session start."},
+    # totalphys-raise (Dec 21 2026, ported from emrah1818/Madeira 7b5eaf0, GPL-3.0, credit emrah1818): Digimon Story Time Stranger.
+    "avail-phys-floor-mb": {"category": "Memory & JIT pool", "title": "Minimum available memory reported (MB)",
+                "kind": "int", "default": "0",
+                "note": "0 (default): off. N: Windows programs see at least N MB of available physical memory and "
+                        "available page file (GlobalMemoryStatusEx), held 512 MB below the device's RAM, for a game "
+                        "that checks free memory before it starts. Only the numbers change. Set it in the game's own "
+                        "file; read at session start."},
     "swap-images": {"category": "Memory & JIT pool", "title": "Swap tier: pure-x64 DLLs and programs in the file",
                 "kind": "bool", "default": "0",
                 "note": "Default off. 1: the sections of pure-x64 images (with env.MADEIRA_X64_IMAGE_NOCOPY = 1: "
@@ -1965,7 +1985,18 @@ TEST_DEFAULTS = {
     "env.FEX_MULTIBLOCK": ("0", "risky: slower; part of the Overwatch 2 test config", _OWB),
     "env.MADEIRA_DSOUND_LISTENER_LOCK": ("1", "risky: changes dsound mixing locks", "exe:FalloutNV.exe steam:22380"),
     "env.MADEIRA_DSOUND_ZERO_ALIGN_GUARD": ("1", "risky: changes dsound mixing", "exe:FalloutNV.exe steam:22380"),
+    "env.MADEIRA_DSOUND_FREE_QUARANTINE": ("1", "risky: released DirectSound buffers are kept out of reuse (dsound-free-quarantine)", "exe:FalloutNV.exe steam:22380"),
+    "env.MADEIRA_STEAM_UPDATE_TRACE": ("1", "safe: log only (steam-update-trace)", "exe:BlackOps3.exe steam:311210"),
     "env.MADEIRA_DXIL_DUAL_SOURCE": ("1", "risky: changes how DXIL pixel shaders are compiled", "steam:1374490 steam:1962700"),
+    # 223 per game (README of each fix)
+    "env.MADEIRA_SELF_VM_WRITE": ("1", "risky: a process's writes into its own memory go in-process", "steam:1551360 exe:ForzaHorizon5.exe"),
+    "env.MADEIRA_TINY_WINDOW_FIX": ("1", "risky: sizes a swapchain window left under 160x120 to the screen", "steam:227300 steam:270880 exe:eurotrucks2.exe exe:amtrucks.exe"),
+    # 224 per game: the two untested fixes, on only for their own games
+    "env.MADEIRA_SHORT_MAP_HOLD_WALK": ("1", "risky: short-map hold check walks the map entries (only runs where SHORT_MAP_WOW_SLOT = 1)", "steam:250900 exe:isaac-ng.exe steam:224760 exe:fez.exe steam:219150 exe:hotlinemiami.exe steam:274170"),
+    "env.DXMT_D3D9_DEC3N_FETCH": ("1", "risky: Direct3D 9 DEC3N and UDEC3 vertex unpack", "steam:11020 exe:tmforever.exe"),
+    # 223 per game (Drunken Goddess Reflux only; both off everywhere else)
+    "env.MADEIRA_NV12": ("1", "risky: Direct3D 11 NV12 video textures (outside code, VertXcorporation)", "steam:4150720 exe:pukey_goddess_shot_trick-win64-shipping.exe"),
+    "env.MADEIRA_WG_AVC_APERTURE": ("1", "risky: H.264 crop window follows the decoded size (outside code, VertXcorporation)", "steam:4150720 exe:pukey_goddess_shot_trick-win64-shipping.exe"),
     # per game: traces
     "env.DXMT_D11_TEX_TRACE": ("1", "safe", "exe:t6sp.exe exe:t6mp.exe exe:t6zm.exe steam:202970 steam:202990 steam:212910"),
     "env.MADEIRA_NEEDLE_SCAN": ("1", "safe", _BO3),
@@ -2141,6 +2172,32 @@ OVERLAY.setdefault("env.MADEIRA_LINUX_NOEAC", {"category": "App & front end", "t
     "note": "(linux-noeac) Off by default. 1: start without Easy Anti-Cheat, offline modes only.", "sources": ["app/Madeira/ContentView.swift"]})
 OVERLAY.setdefault("env.MADEIRA_LINUX_RAM_BUDGET", {"category": "App & front end", "title": "Wine Linux: memory budget", "kind": "text", "default": "",
     "note": "(linux-ram-budget) Off by default. auto, or a number of MiB.", "sources": ["app/Madeira/ObeliskLinux.swift"]})
+OVERLAY.setdefault("env.MADEIRA_MEM_BREAKDOWN", {"category": "Memory & JIT pool", "title": "Trace: what fills the memory before iOS ends Madeira", "kind": "bool", "default": "0",
+    "note": "(mem-breakdown) Trace, off by default. 1: [mem-bd] lines with the footprint split and the biggest memory tags.", "sources": ["app/Madeira/MemBreakdown.inc"]})
+OVERLAY.setdefault("env.MADEIRA_REG_SEED", {"category": "Steam & Dock", "title": "Registry values a game needs before its first start", "kind": "text", "default": "",
+    "note": "(sottr-recommended) HKCU\\key\\name=dword:hex entries separated by ';'. Written into the Dock prefix before the start; a value already there stays. Off: MADEIRA_REG_SEED_WRITE = 0.", "sources": ["app/Madeira/DockInstallers.swift"]})
+OVERLAY.setdefault("env.MADEIRA_NV12", {"category": "Direct3D 9/10/11 (DXMT)", "title": "Direct3D 11 video textures (NV12)", "kind": "bool", "default": "0",
+    "note": "(dxmt-nv12) Off by default, outside code by VertXcorporation. 1: Direct3D 11 NV12 textures work, for games that play video into them.", "sources": ["dxmt/src/dxmt/dxmt_nv12.hpp"]})
+OVERLAY.setdefault("env.MADEIRA_WG_AVC_APERTURE", {"category": "Media", "title": "Video crop window follows the decoded size", "kind": "bool", "default": "0",
+    "note": "(wg-avc-aperture) Off by default, outside code by VertXcorporation. 1: the H.264 crop window follows the decoded size, so a player copies the whole frame.", "sources": ["build/ntdll-unix/wg_transform_avc_ios.c"]})
+OVERLAY.setdefault("env.MADEIRA_METALVULKAN", {"category": "Vulkan routes", "title": "MetalVulkan 14.0 (BOR1NG)", "kind": "bool", "default": "1",
+    "note": "(metalvulkan-ios) A game opts in with vulkan = metalvulkan (or gl-vulkan = metalvulkan). 0: that choice uses stock MoltenVK instead.", "sources": ["app/Madeira/WineProcessBridge.m"]})
+OVERLAY.setdefault("env.MADEIRA_SHORT_MAP_HOLD_WALK", {"category": "Memory & JIT pool", "title": "Short-map hold check walks the map entries", "kind": "bool", "default": "0",
+    "note": "(short-map-hold-walk) Off by default; on for the games short-map-wow-slot is for. 1: the hold check walks the map entries instead of one region. Only runs where MADEIRA_SHORT_MAP_WOW_SLOT = 1.", "sources": ["build/ntdll-unix/virtual_ios.c"]})
+OVERLAY.setdefault("env.MADEIRA_EXE_WINDOW_END_PARENT_IN_WAIT", {"category": "Memory & JIT pool", "title": "Launcher that waits for its game hands over the fixed base", "kind": "bool", "default": "0",
+    "note": "(exe-window-end-parent-wait) Off by default; on in the Yakuza Kiwami R list. 1: a launcher waiting with no time limit is woken to hand the fixed base over.", "sources": ["build/ntdll-unix/server_ios.c"]})
+OVERLAY.setdefault("env.DXMT_D3D9_DEC3N_FETCH", {"category": "Direct3D 9/10/11 (DXMT)", "title": "Direct3D 9 DEC3N and UDEC3 vertices", "kind": "bool", "default": "0",
+    "note": "(d3d9-dec3n-fetch) Off by default; on for TrackMania Nations Forever. 1: DEC3N and UDEC3 vertices are unpacked in the shader (the old path stops the shader compiler).", "sources": ["dxmt/src/airconv/air_operations.cpp"]})
+OVERLAY.setdefault("env.MADEIRA_SWAP_SMALL_MAP", {"category": "Memory & JIT pool", "title": "Swap tier on a small address map", "kind": "bool", "default": "0",
+    "note": "(swap-small-map) Off by default, outside code by VertXcorporation. 1: on a small map the swap band follows the map instead of a fixed range.", "sources": ["build/ntdll-unix/virtual_ios.c"]})
+OVERLAY.setdefault("env.MADEIRA_SELF_VM_WRITE", {"category": "Memory & JIT pool", "title": "A process writes into its own memory in-process", "kind": "bool", "default": "0",
+    "note": "(self-vm-write) Off by default; on for Forza Horizon 5 only. 1: writes through a handle to the process itself stay in-process.", "sources": ["build/ntdll-unix/virtual_ios.c"]})
+OVERLAY.setdefault("env.MADEIRA_D3D12_DXBC_SLOTS", {"category": "Direct3D 12", "title": "Direct3D 12 DXBC shaders: new buffer slots", "kind": "bool", "default": "0",
+    "note": "(d3d12-dxbc-slots) Off by default. 1: DXBC (SM4/SM5) pipelines bind their buffers at the numbers the shader compiler uses.", "sources": ["madeira-d3d12/src/pe/madeira_d3d12.c"]})
+OVERLAY.setdefault("env.MADEIRA_HELP_LINUX_LOG", {"category": "App & front end", "title": "Wine Linux game log in shared logs", "kind": "bool", "default": "1",
+    "note": "(help-linux-log) On. 0: shares and Save copy for Discord do not add the Wine Linux game log.", "sources": ["app/Madeira/LogTrail.swift"]})
+OVERLAY.setdefault("env.MADEIRA_REG_SEED_WRITE", {"category": "Steam & Dock", "title": "Write a game's registry seeds", "kind": "bool", "default": "1",
+    "note": "(sottr-recommended) On. 0: registry values a game's config asks for are not written.", "sources": ["app/Madeira/DockInstallers.swift"]})
 for _k, _t in TEST_DEFAULTS.items():
     OVERLAY.setdefault(_k, {}).update({"testDefault": _t[0], "testRisk": _t[1], **({"testGames": _t[2]} if len(_t) > 2 else {})})
 
@@ -2285,8 +2342,14 @@ def shown(text):
 def render(opts):
     out = ["// Generated by build/tools/gen-config-catalog.py from the sources that read each option.",
            "// Do not edit by hand: run the script (tests/host/check-config-catalog.py fails when stale).",
-           "", "extension ConfigCatalog {", "    static let generated: [ConfigOption] = ["]
-    for o in opts:
+           "", "extension ConfigCatalog {"]
+    # One 1,500-row array literal made the Swift type checker use over 20 GB (build 223); rows go in chunks.
+    CHUNK = 150
+    nchunks = (len(opts) + CHUNK - 1) // CHUNK
+    for i, o in enumerate(opts):
+        if i % CHUNK == 0:
+            if i: out.append("    ]")
+            out.append(f"    private static let generatedPart{i // CHUNK}: [ConfigOption] = [")
         o = dict(o, title=shown(o.get("title", "")), note=shown(o["note"]))
         if o["key"] in PUBLIC_OFF:
             o.update(default="0", testDefault="1", note=o["note"].rstrip() + " Public builds: off unless a config line turns it on.")
@@ -2298,7 +2361,14 @@ def render(opts):
                    f'choices: [{choices}], sources: [{sources}]'
                    + (f', testDefault: {swift_str(o["testDefault"])}' if o.get("testDefault") else "")
                    + (f', testGames: {swift_str(o["testGames"])}' if o.get("testGames") else "") + '),')
-    out += ["    ]", "}", ""]
+    out.append("    ]")
+    out.append("")
+    out.append("    static let generated: [ConfigOption] = {")
+    out.append("        var all: [ConfigOption] = []")
+    out.append(f"        all.reserveCapacity({len(opts)})")
+    for n in range(nchunks):
+        out.append(f"        all += generatedPart{n}")
+    out += ["        return all", "    }()", "}", ""]
     return "\n".join(out)
 
 

@@ -26,6 +26,15 @@
 //  line, the game's own lines and the kill list still win.
 //  Off: env.MADEIRA_TEST_DEFAULTS = 0 (madeira.cfg) makes a test build read the public defaults.
 //  Logs: [test-defaults] ...
+//
+//  (game-fixes-auto) Cameron, Dec 20 2026 ("yes" to: fixes turn on by themselves for their own game, so players stop
+//  asking him for config lines). In EVERY build, public too: at each launch a fix written for named games (the catalog
+//  option's testGames, plus `moreGames` below for fixes that have a game but no test row) is turned ON for those games
+//  only, matched by the program's file name or Steam app id. Traces and test-only diagnosis are never turned on this
+//  way (`notForPlayers` and the trace name test). Same priority as the per-game test defaults: madeira.cfg's own line,
+//  the game's own config line (env.NAME = 0 turns that fix off for that game) and the team's kill list all win.
+//  A public build's "untested, start off" value (publicOff) is the one value this may replace, for its own game only.
+//  Off: env.MADEIRA_GAME_FIXES_AUTO = 0 (madeira.cfg). Log: [game-fixes-auto] for this game ON: NAME=value ...
 
 import Foundation
 
@@ -81,7 +90,7 @@ enum TestDefaults {
                       cfgLine: (String) -> String? = { MadeiraConfig.get($0) },
                       set: (String, String) -> Void = { setenv($0, $1, 0) }) {
         guard isTest else {
-            applyPublicOff(cfgLine: cfgLine, set: set)
+            applyPublicOff(cfgLine: cfgLine, current: { getenv($0).map { String(cString: $0) } }, set: set)
             say("[test-defaults] public build (MadeiraTestBuild is not 1): normal defaults; untested fixes off: "
                 + publicOff.joined(separator: " "))
             return
@@ -110,9 +119,17 @@ enum TestDefaults {
                             "MADEIRA_DOCK_GAME_ALIVE_GRACE",
                             "MADEIRA_DOCK_INSTALL_DIR_SAMEFILE"]
     static func applyPublicOff(cfgLine: (String) -> String? = { MadeiraConfig.get($0) },
+                               current: (String) -> String? = { getenv($0).map { String(cString: $0) } },
                                set: (String, String) -> Void = { setenv($0, $1, 0) }) {
-        for name in publicOff where cfgLine("env." + name) == nil { set(name, "0") }
+        for name in publicOff where cfgLine("env." + name) == nil {
+            // (game-fixes-auto) Only a "0" this put there may later be replaced for the fix's own game; a "0" the kill
+            // list set first stays.
+            if current(name) == nil { publicOffMine.insert(name) }
+            set(name, "0")
+        }
     }
+    /// (game-fixes-auto) publicOff names whose "0" came from applyPublicOff, not from the kill list.
+    nonisolated(unsafe) private static var publicOffMine = Set<String>()
 
     // MARK: per-game traces (job L change)
 
@@ -133,6 +150,7 @@ enum TestDefaults {
     /// At each launch (LibraryEntry.applyEnvironment, before the config export): turn this game's traces on, and take
     /// the previous game's back off. Never over a value this did not set (madeira.cfg, the kill list, a session's own).
     static func applyForGame(exe: String, steamAppID: Int?, isTest: Bool = isTestBuild, enabled: @autoclosure () -> Bool = enabled,
+                             auto: @autoclosure () -> Bool = autoFixes,
                              options: [ConfigOption] = ConfigCatalog.generated,
                              cfgLine: (String) -> String? = { MadeiraConfig.get($0) },
                              current: (String) -> String? = { getenv($0).map { String(cString: $0) } },
@@ -141,17 +159,91 @@ enum TestDefaults {
         for name in setForGame { unset(name) }
         setForGame.removeAll()
         // A config line's env value from the last launch may have been taken back off: put the public off value back.
-        if !isTest { applyPublicOff(cfgLine: cfgLine, set: { if current($0) == nil { set($0, $1) } }) }
-        guard isTest, enabled() else { return }
+        if !isTest { applyPublicOff(cfgLine: cfgLine, current: current, set: { if current($0) == nil { set($0, $1) } }) }
+        if isTest && enabled() {
+            var on: [String] = []
+            for o in options where !o.testGames.isEmpty {
+                guard let w = wanted([o], perGame: true).first, matches(o.testGames, exe: exe, steamAppID: steamAppID),
+                      cfgLine("env." + w.name) == nil, current(w.name) == nil else { continue }
+                set(w.name, w.value)
+                setForGame.insert(w.name)
+                on.append("\(w.name)=\(w.value)")
+            }
+            if !on.isEmpty { say("[test-defaults] test build: for this game ON: " + on.joined(separator: " ")) }
+        }
+        // (game-fixes-auto) every build: the fixes written for this game.
+        guard auto() else { return }
         var on: [String] = []
-        for o in options where !o.testGames.isEmpty {
-            guard let w = wanted([o], perGame: true).first, matches(o.testGames, exe: exe, steamAppID: steamAppID),
-                  cfgLine("env." + w.name) == nil, current(w.name) == nil else { continue }
+        for w in autoWanted(options) where matches(w.games, exe: exe, steamAppID: steamAppID) {
+            guard cfgLine("env." + w.name) == nil else { continue }
+            if let v = current(w.name) {
+                // Already set: by the test defaults above, a session's own value, the kill list, or the public "0".
+                // Only the public "0" this file set itself gives way, and only to the fix's own value.
+                guard !isTest, v == "0", publicOffMine.contains(w.name), v != w.value else { continue }
+            }
             set(w.name, w.value)
             setForGame.insert(w.name)
             on.append("\(w.name)=\(w.value)")
         }
-        if !on.isEmpty { say("[test-defaults] test build: for this game ON: " + on.joined(separator: " ")) }
+        if !on.isEmpty {
+            say("[game-fixes-auto] for this game ON: " + on.joined(separator: " ")
+                + " (env.NAME = 0 in the game's own config turns one off; env.MADEIRA_GAME_FIXES_AUTO = 0 turns this off)")
+        }
+    }
+
+    // MARK: fixes ON for their own games in every build (game-fixes-auto)
+
+    /// env.MADEIRA_GAME_FIXES_AUTO = 0 in madeira.cfg: no fix is turned on by itself for its game (as in 222).
+    static var autoFixes: Bool { MadeiraConfig.flag("MADEIRA_GAME_FIXES_AUTO") }
+
+    /// Per-game test rows that are traces or test-only diagnosis: never turned on for players. (Names with TRACE, CENSUS,
+    /// _LOG, _SCAN, _DUMP or _PROBE are traces too, see isTraceName.)
+    static let notForPlayers: Set<String> = [
+        "MADEIRA_HIDE_WINE_EXPORTS",   // "Test only": hides Wine's version lookups, Overwatch 2 diagnosis
+        "FEX_MULTIBLOCK",              // 0 = slower; part of the Overwatch 2 test config, not a fix
+        "MADEIRA_FREE_ORIGIN32",       // BioShock, log only
+        "MADEIRA_GUEST_REGMEM",        // RE Requiem, log only
+        "MADEIRA_ILLEGAL_OWNER",       // Roblox Studio, "Trace: who owns ..."
+    ]
+    static func isTraceName(_ name: String) -> Bool {
+        ["TRACE", "CENSUS", "_LOG", "_SCAN", "_DUMP", "_PROBE"].contains { name.contains($0) }
+    }
+
+    /// Fixes written for named games that have no per-game test row (game-fixes.tsv / GameFixToggles rows with one env
+    /// line). exe:/steam: tokens as in testGames. Used only when the build's catalog has the switch.
+    static let moreGames: [(name: String, value: String, games: String)] = [
+        ("MADEIRA_DXMT_DYN_KEEP_MB", "256", "exe:fifa.exe exe:fut12go.exe"),                                // FIFA 12
+        ("MADEIRA_EC_NATIVE_NOWRITE", "1", "exe:hades2.exe steam:1145350"),                                   // Hades II mods
+        ("MADEIRA_ICMP_CTX_FIX", "1", "exe:RobloxStudioBeta.exe exe:RobloxPlayerBeta.exe"),                   // Roblox
+        ("MADEIRA_SYSTEM_DPI_96", "1", "exe:portal2.exe steam:620"),                                          // Portal 2
+        ("MADEIRA_FEX_SMC_CROSSPAGE", "1", "steam:108600 steam:641990 steam:1313140"),                        // Zomboid, Escapists 2, Cult of the Lamb
+        ("MADEIRA_WEBVIEW2_NO_SANDBOX", "1", "exe:Battle.net.exe exe:Overwatch.exe exe:Overwatch_loader.exe steam:2357570"),
+        ("MADEIRA_AARCH64_D3DCOMPILER", "1", "exe:BeamNG.drive.x64.exe steam:284160"),                        // BeamNG (publicOff)
+        ("MADEIRA_CS2_VOLATILE_STRIP", "1", "exe:cs2.exe steam:730"),                                         // Counter-Strike 2 (publicOff)
+    ]
+
+    /// (NAME, value, games) of every fix this turns on for its own games: catalog per-game rows that are not traces,
+    /// then moreGames (only switches the catalog knows, first row of a name wins).
+    static func autoWanted(_ options: [ConfigOption]) -> [(name: String, value: String, games: String)] {
+        var out: [(name: String, value: String, games: String)] = []
+        var seen = Set<String>()
+        for o in options where !o.testGames.isEmpty {
+            guard let w = wanted([o], perGame: true).first, !notForPlayers.contains(w.name), !isTraceName(w.name),
+                  !seen.contains(w.name) else { continue }
+            out.append((w.name, w.value, o.testGames)); seen.insert(w.name)
+        }
+        let known = Set(options.map(\.key))
+        for m in moreGames where known.contains("env." + m.name) && !seen.contains(m.name)
+            && safeName(m.name) && safeValue(m.value) && !notForPlayers.contains(m.name) {
+            out.append(m); seen.insert(m.name)
+        }
+        return out
+    }
+
+    /// True when this build turns `name` = `value` on by itself for this game (the game page hides such a switch).
+    static func autoOn(name: String, value: String, exe: String, steamAppID: Int?, auto: Bool = autoFixes,
+                       options: [ConfigOption] = ConfigCatalog.generated) -> Bool {
+        auto && autoWanted(options).contains { $0.name == name && $0.value == value && matches($0.games, exe: exe, steamAppID: steamAppID) }
     }
 
     // MARK: [fixes] startup line (job N, part B)
@@ -160,13 +252,16 @@ enum TestDefaults {
     /// test default). A per-game trace counts as on in a test build (it starts for its games) and is listed after.
     /// atLaunch: a game is starting, applyForGame has run, so a per-game switch counts only if it is really set.
     static func fixesLine(build: String, isTest: Bool, enabled: Bool, options: [ConfigOption],
-                          cfgLine: (String) -> String?, current: (String) -> String?, atLaunch: Bool = false) -> String {
+                          cfgLine: (String) -> String?, current: (String) -> String?, atLaunch: Bool = false,
+                          auto: Bool = false) -> String {
         var on = 0, off: [String] = [], perGame = 0
+        // (game-fixes-auto) a fix turned on for its own games counts like a per-game test default, in every build.
+        let autoNames = auto ? Set(autoWanted(options).map(\.name)) : []
         for o in options where !o.testDefault.isEmpty && o.key.hasPrefix("env.") {
             let name = String(o.key.dropFirst(4))
             if let v = cfgLine(o.key) ?? current(name) {
                 if ["", "0", "off", "no", "false"].contains(v.lowercased()) { off.append(name) } else { on += 1 }
-            } else if !atLaunch && isTest && enabled && !o.testGames.isEmpty {
+            } else if !atLaunch && !o.testGames.isEmpty && ((isTest && enabled) || autoNames.contains(name)) {
                 perGame += 1; on += 1
             } else if !["", "0", "off", "no", "false"].contains(o.defaultValue.lowercased()) {
                 on += 1
@@ -182,7 +277,7 @@ enum TestDefaults {
     static func logFixes() {
         let build = (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "?"
         say(fixesLine(build: build, isTest: isTestBuild, enabled: enabled, options: ConfigCatalog.generated,
-                      cfgLine: { MadeiraConfig.get($0) }, current: { getenv($0).map { String(cString: $0) } }))
+                      cfgLine: { MadeiraConfig.get($0) }, current: { getenv($0).map { String(cString: $0) } }, auto: autoFixes))
     }
 
     /// In every game's log (the app-start line is written before the log file is open): the switches as this launch has

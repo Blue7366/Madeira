@@ -11,7 +11,6 @@ import tempfile
 root = Path(__file__).resolve().parents[2]
 server = (root / 'build/wineserver/build.sh').read_text()
 fresh_base = '# Full builds must not reuse objects from a different Wine protocol revision.' in server
-ml_er1 = "The app's copy is never used as a base" in server
 before_flags = server.split('mkdir -p "$OBJ_DIR"', 1)[1].split('CC_FLAGS=(', 1)[0]
 selection = before_flags + server[server.index('PATCHED_FILES=('):server.index('echo "=== Building kill wrapper')]
 
@@ -49,7 +48,7 @@ ar() { touch "$2"; }
     print('PASS: a partial first build refuses an incomplete base')
     app.write_bytes(b'previous base')
     assert run().returncode == 0
-    if fresh_base or ml_er1:
+    if fresh_base:
         assert trace.read_text().splitlines() == ['atom', 'new_server_source']
         assert app.read_bytes() == b'previous base'
         print('PASS: protocol-sensitive builds preserve the old app archive and compile a fresh base')
@@ -84,10 +83,7 @@ ar() { touch "$2"; }
     for relative in set(re.findall(r'"\$ROOT/([^"]+\.sh)"', entry)) | {'build/rppairing-ios/build.sh'}:
         path = pipeline / relative
         path.parent.mkdir(parents=True, exist_ok=True)
-        if relative == 'tools/build/rpmalloc-mirror.sh':
-            path.write_text('#!/bin/bash\nreturn 0 2>/dev/null || exit 0\n')
-        else:
-            path.write_text('#!/bin/bash\nexit 0\n')
+        path.write_text('#!/bin/bash\nexit 0\n')
         path.chmod(0o755)
     (pipeline / 'tools/build/runtime-components.py').write_text('import sys\nassert sys.argv[1:] == ["build", "all"]\n')
     pairing = pipeline / 'build/rppairing-ios'

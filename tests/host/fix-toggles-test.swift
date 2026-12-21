@@ -20,6 +20,11 @@ enum ConfigCatalog {
 enum TestDefaults {
     static var isTestBuild = true
     static var enabled = true
+    static var autoFixes = false
+    // (game-fixes-auto) stand-in: env.MADEIRA_SYSTEM_DPI_96 for Portal 2 only.
+    static func autoOn(name: String, value: String, exe: String, steamAppID: Int?, auto: Bool) -> Bool {
+        auto && name == "MADEIRA_SYSTEM_DPI_96" && value == "1" && (steamAppID == 620 || exe.lowercased().hasSuffix("portal2.exe"))
+    }
     static func matches(_ games: String, exe: String, steamAppID: Int?) -> Bool {
         let name = (exe as NSString).lastPathComponent.lowercased()
         for token in games.split(whereSeparator: { $0 == " " || $0 == "," }) {
@@ -63,6 +68,13 @@ check(F.fixes(title: "BeamNG.drive", exe: "", steamAppID: 284160).isEmpty, "test
 TestDefaults.isTestBuild = false
 check(F.fixes(title: "ELDEN RING", exe: "Game/eldenring.exe", steamAppID: 1245620).map(\.id) == ["gs-empty-stagein"], "public build: shown")
 check(F.fixes(title: "BeamNG.drive", exe: "", steamAppID: 284160).count == 2, "public build: BeamNG's two shown")
+// (game-fixes-auto) a one-line fix the build turns on by itself for this game has no switch, in any build.
+let dpi = F.table.first { $0.id == "system-dpi-96" }!
+check(!F.onByMadeira(dpi, exe: "portal2.exe", steamAppID: 620, auto: false), "auto off: Portal 2's DPI fix is not on by Madeira")
+check(F.onByMadeira(dpi, exe: "portal2.exe", steamAppID: 620, auto: true), "auto on: Portal 2's DPI fix is on by Madeira (hidden)")
+check(!F.onByMadeira(dpi, exe: "hl2.exe", steamAppID: 220, auto: true), "auto on: another game is not")
+let reopenRow = F.table.first { $0.id == "child-desktop-reopen" }!
+check(!F.onByMadeira(reopenRow, exe: "fifa.exe", steamAppID: nil, auto: true), "a two-line fix (FIFA 12 reopen + d3d9) stays a switch")
 TestDefaults.isTestBuild = true
 
 // On and off

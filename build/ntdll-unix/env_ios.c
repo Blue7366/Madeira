@@ -2136,10 +2136,7 @@ static void init_peb( RTL_USER_PROCESS_PARAMETERS *params, void *module )
     }
     peb->ImageBaseAddress           = module;
     peb->ProcessParameters          = params;
-    {
-        extern ULONG madeira_reported_cpu_count(void);
-        peb->NumberOfProcessors     = madeira_reported_cpu_count();  /* ml1122; [cpu-identity-2]: one expression */
-    }
+    peb->NumberOfProcessors         = madeira_reported_cpu_count();  /* ml1122; [cpu-identity-2]: one expression */
     peb->OSMajorVersion             = 10;
     peb->OSMinorVersion             = 0;
     peb->OSBuildNumber              = 19045;
@@ -3120,22 +3117,4 @@ HANDLE WINAPI PsGetCurrentProcessId(void)
 HANDLE WINAPI PsGetCurrentThreadId(void)
 {
     return ULongToHandle( get_thread_data()->tid );
-}
-
-/* Helpers expected by source/0.2.221 *_ios.c when linked against camhoc/wine madeira-11.22. */
-ULONG madeira_reported_cpu_count(void)
-{
-    return madeira_peb_cpu_count ? madeira_peb_cpu_count : cpu_count;
-}
-
-int madeira_x64_native(void)
-{
-    const char *e = getenv( "MADEIRA_CPU_X64_NATIVE" );
-    return e && e[0] == '1' && !e[1];
-}
-
-int madeira_bsd_sockets(void)
-{
-    const char *e = getenv( "MADEIRA_BSD_SOCKETS" );
-    return !(e && e[0] == '0' && !e[1]);
 }

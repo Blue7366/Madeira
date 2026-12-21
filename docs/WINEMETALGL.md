@@ -9,7 +9,7 @@ run on a device, and the app has not been built with it.**
 
 - WineMetalGL (https://github.com/metalsharp/WineMetalGL, LGPL-3.0-or-later) implements OpenGL 4.6,
   core and compatibility profiles, on Metal directly. There is no Vulkan layer and no Mesa in it.
-- From 4.4.0 its release has an iOS package; Madeira pins `winemetalgl-4.8.1-ios-core.tar.gz`: `libwinemetalgl.dylib`
+- From 4.4.0 its release has an iOS package; Madeira pins `winemetalgl-4.9.1-ios-core.tar.gz`: `libwinemetalgl.dylib`
   for a device and for the simulator (arm64, **iOS 17.0 minimum** since 4.4.1; 4.4.0 needed iOS 26), and `include/winemetalgl/driver.h`,
   the C interface a host drives it through.
 - On a GPU without BC texture compression (iPhones before the A17 Pro) it decodes or transcodes S3TC,

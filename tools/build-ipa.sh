@@ -57,7 +57,6 @@ xcodebuild -downloadComponent MetalToolchain >/dev/null 2>&1 || true
 "$ROOT/tools/build/build-shader-headers.sh"
 "$ROOT/tools/build/build-dxmt-ios.sh"
 "$ROOT/tools/build/prepare-vcruntime.sh"
-bash "$ROOT/build/openal-soft/build.sh"
 "$ROOT/build/stage-licenses.sh"
 
 log "Building and verifying the bundled runtime components"

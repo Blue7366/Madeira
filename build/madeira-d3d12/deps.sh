@@ -46,7 +46,7 @@ _msc_resolve() {
 
     [[ -f "$ios_lib" ]] || { _msc_fail "missing $ios_lib"; return 1; }
     have="$(shasum -a 256 "$ios_lib" | cut -d' ' -f1)"
-    [[ "${MADEIRA_SKIP_IOS_LIB_SHA:-0}" == "1" || "$have" == "$ios_lib_sha" ]] ||
+    [[ "$have" == "$ios_lib_sha" ]] ||
         { _msc_fail "$ios_lib hash mismatch (expected $ios_lib_sha, found $have)"; return 1; }
     MSC_LIB_IOS="$ios_lib"
 

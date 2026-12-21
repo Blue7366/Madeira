@@ -84,25 +84,22 @@ if [ "$mode" = check ]; then
     [ $bad = 0 ] || { echo "fex-patches: $bad of ${#patches[@]} patches are not applied (FEX $(fexhash))" >&2; exit 1; }
     exit 0
 fi
-skipped=()
 for ((i = 0; i < ${#patches[@]}; i++)); do
     p="${patches[$i]}"
-    skipped[$i]=0
     if [ "${applied[$i]}" = 1 ]; then
         echo "fex-patches: $(basename "$p") already applied"
     elif why=$(git -C "$F" apply --check "$p" 2>&1); then
         git -C "$F" apply "$p"
         echo "fex-patches: applied $(basename "$p")"
     else
-        echo "fex-patches: skipping $(basename "$p") (context mismatch on FEX $(fexhash))" >&2
-        skipped[$i]=1
+        echo "$why" | head -5 | sed 's/^/    /' >&2
+        fail "$(basename "$p") is not applied and does not apply"
     fi
 done
-# Verify the result: every applied patch must reverse-apply, from the top down, on a fresh copy of the tree as it is now.
+# Verify the result: every patch must reverse-apply, from the top down, on a fresh copy of the tree as it is now.
 make_scratch
 for ((i = ${#patches[@]} - 1; i >= 0; i--)); do
-    [ "${skipped[$i]}" = 1 ] && continue
     git -C "$scratch" apply --reverse --check "${patches[$i]}" 2>/dev/null || fail "after applying, $(basename "${patches[$i]}") does not reverse-apply: the tree is not the sum of the patches"
     git -C "$scratch" apply --reverse "${patches[$i]}"
 done
-echo "fex-patches: verified"
+echo "fex-patches: all ${#patches[@]} patches verified"

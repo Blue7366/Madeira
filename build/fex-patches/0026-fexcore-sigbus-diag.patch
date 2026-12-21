@@ -84,7 +84,7 @@ index e76487d..303d7ad 100644
 @@ -1979,6 +2044,10 @@ NTSTATUS ProcessInit() {
      const char* SmcFastOpt = getenv("MADEIRA_FEX_SMC_FASTPATH");
      IosSmcFastPath = !(SmcFastOpt && strcmp(SmcFastOpt, "0") == 0);
-     LogMan::Msg::IFmt("FEX: smc-store-fastpath-v1 madeira-bcd enabled={}", IosSmcFastPath);
+     LogMan::Msg::IFmt("FEX: smc-store-fastpath-v1 madeira-cmp enabled={}", IosSmcFastPath);
 +    /* madeira [sigbus-diag] rev=sigbus-diag-1: MADEIRA_SIGBUS_DIAG=0 turns the declined-SIGBUS log off. */
 +    const char* SigbusDiagOpt = getenv("MADEIRA_SIGBUS_DIAG");
 +    Exception::IosSigbusDiag = !(SigbusDiagOpt && strcmp(SigbusDiagOpt, "0") == 0);

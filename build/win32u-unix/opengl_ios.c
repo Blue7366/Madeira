@@ -1245,10 +1245,19 @@ static BOOL zink_init(void)
         if ((!madeira_cfg_get( "gl-vulkan", want, sizeof(want) ) || !want[0]) &&
             (env = getenv( "MADEIRA_GL_VULKAN" )) && *env)   /* Vulkan driver for Zink when madeira.cfg gl-vulkan is unset: moltenvk (default), kosmickrisp, or a .dylib name/path */
             snprintf( want, sizeof(want), "%s", env );
-        if (!want[0] || !strcasecmp( want, "moltenvk" ))
+        if (!want[0] && (env = getenv( "MADEIRA_VULKAN_LIBRARY" )) && strstr( env, "libvulkan_metalvulkan.dylib" ))
+            /* metalvulkan-ios: the session's winevulkan uses MetalVulkan's MoltenVK, so Zink does too.
+             * Stock MoltenVK and MetalVulkan's define the same Objective-C class (MVKBlockObserver)
+             * and categories on Metal classes; both in one process would mix their methods. */
+            snprintf( path, sizeof(path), "%s", env );
+        else if (!want[0] || !strcasecmp( want, "moltenvk" ))
             snprintf( path, sizeof(path), "%s/libMoltenVK.dylib", dir );
         else if (!strcasecmp( want, "kosmickrisp" ))
             snprintf( path, sizeof(path), "%s/libvulkan_kosmickrisp.dylib", dir );
+        else if (!strcasecmp( want, "metalvulkan" ))   /* metalvulkan-ios: BOR1NG's MetalVulkan 14.0 MoltenVK; missing file -> MoltenVK below */
+            snprintf( path, sizeof(path), "%s/%s", dir,
+                      (getenv( "MADEIRA_METALVULKAN" ) && getenv( "MADEIRA_METALVULKAN" )[0] == '0')   /* 0 = gl-vulkan = metalvulkan uses stock MoltenVK */
+                      ? "libMoltenVK.dylib" : "libvulkan_metalvulkan.dylib" );
         else if (want[0] == '/')
             snprintf( path, sizeof(path), "%s", want );
         else

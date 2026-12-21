@@ -10,6 +10,6 @@
 -    _stricmp(HistoryName.c_str(), "Launcher.exe") == 0 && !(HistoryOpt && HistoryOpt[0] == '0');
 +    (HistoryOpt && HistoryOpt[0] == '1') ||
 +    (_stricmp(HistoryName.c_str(), "Launcher.exe") == 0 && !(HistoryOpt && HistoryOpt[0] == '0'));
-   LogMan::Msg::IFmt("FEX: branch-history-v1 madeira-bcd enabled={} exe={}",
+   LogMan::Msg::IFmt("FEX: branch-history-v1 madeira-cmp enabled={} exe={}",
                     FEXCore::Core::IosGuestBranchTraceEnabled != 0, AppConfigName);
  #endif

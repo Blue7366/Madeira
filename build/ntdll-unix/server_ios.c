@@ -5168,7 +5168,30 @@ unsigned int server_wait( const union select_op *select_op, data_size_t size, UI
         if (is_game) clock_gettime( CLOCK_MONOTONIC, &t0 );
         ios_wait_enter( select_op, size, flags, abs_timeout,
                         __builtin_return_address(0) );
-        ret = server_select( select_op, size, flags, abs_timeout, NULL, &apc );
+        {
+            /* exe-window-end-parent-wait (process_ios.c): a launcher whose copy waits for its fixed
+             * base and that itself waits forever on that copy is woken at the end of the grace time
+             * and ended there; if the copy no longer waits, the wait goes on as asked. */
+            extern int ios_exe_win_end_parent_wait_ms(void);
+            extern void ios_exe_win_end_parent_check(void);
+            int left_ms = (abs_timeout == TIMEOUT_INFINITE &&
+                           !(ios_section_state() & (IOS_SECTION_DEPTH | IOS_SECTION_ABORT)))
+                          ? ios_exe_win_end_parent_wait_ms() : -1;
+            if (left_ms >= 0)
+            {
+                dprintf( 2, "[exe-window] end-parent-wait: the launcher thread waits with no time limit; "
+                         "it is woken in %d ms to hand the fixed base over (env.MADEIRA_EXE_WINDOW_END_PARENT_IN_WAIT = 0 turns this off)\n",
+                         left_ms );
+                ret = server_select( select_op, size, flags, -(timeout_t)left_ms * 10000, NULL, &apc );
+                if (ret == STATUS_TIMEOUT)
+                {
+                    ios_exe_win_end_parent_check();   /* does not return when it ends the process */
+                    ret = server_select( select_op, size, flags, abs_timeout, NULL, &apc );
+                }
+            }
+            else
+                ret = server_select( select_op, size, flags, abs_timeout, NULL, &apc );
+        }
         ios_wait_leave();
         if (is_game)
         {

@@ -539,6 +539,18 @@ static void avc_write_picture( const struct mav_vplanes *src, enum avc_pix pix, 
     }
 }
 
+/* wg-avc-aperture: off unless the game's config has env.MADEIRA_WG_AVC_APERTURE = 1. */
+static int avc_aperture_follow( void )
+{
+    static int on = -1;
+    if (on < 0)
+    {
+        const char *v = getenv( "MADEIRA_WG_AVC_APERTURE" );
+        on = (v && v[0] == '1' && !v[1]);
+    }
+    return on;
+}
+
 static NTSTATUS avc_video_read( struct avc_transform *t, struct wg_sample *sample, void *data, HRESULT *result )
 {
     MFVIDEOFORMAT *out = (MFVIDEOFORMAT *)t->out_format;
@@ -573,6 +585,21 @@ static NTSTATUS avc_video_read( struct avc_transform *t, struct wg_sample *sampl
         {
             out->videoInfo.dwWidth = planes.width;
             out->videoInfo.dwHeight = planes.height;
+            if (avc_aperture_follow())
+            {
+                /* wg-avc-aperture (from VertXcorporation's "Meowmeow" mods, credit VertXcorporation):
+                 * the visible-area records still hold the size the output type was made with
+                 * (1920x1080 when the application gave no frame size). A player that crops to them
+                 * copies only a corner of the real frame, so they follow the decoded size. */
+                memset( &out->videoInfo.GeometricAperture, 0, sizeof(MFVideoArea) );
+                memset( &out->videoInfo.MinimumDisplayAperture, 0, sizeof(MFVideoArea) );
+                memset( &out->videoInfo.PanScanAperture, 0, sizeof(MFVideoArea) );
+                out->videoInfo.GeometricAperture.Area.cx = out->videoInfo.MinimumDisplayAperture.Area.cx =
+                    out->videoInfo.PanScanAperture.Area.cx = planes.width;
+                out->videoInfo.GeometricAperture.Area.cy = out->videoInfo.MinimumDisplayAperture.Area.cy =
+                    out->videoInfo.PanScanAperture.Area.cy = planes.height;
+                AVC_LOG( "h264: [wg-avc-aperture] apertures follow %ux%u\n", planes.width, planes.height );
+            }
             AVC_LOG( "h264: stream change to %ux%u (output type said %ux%u) transform %p\n",
                      planes.width, planes.height, width, height, t );
             *result = MF_E_TRANSFORM_STREAM_CHANGE;

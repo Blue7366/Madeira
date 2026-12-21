@@ -1233,7 +1233,32 @@ enum RunLedger {
     static func extras(title: String?, log: URL? = nil) -> String {
         var first: String?
         if let log { LogLines.scan(in: log) { first = $0; return false } }
-        return (tailText(game: title) ?? "") + gameRuns(title: title, skipping: first)
+        let base: String = (tailText(game: title) ?? "") + gameRuns(title: title, skipping: first)
+        return base + linuxGameLog()
+    }
+
+    // MARK: (help-linux-log) Wine Linux game output in shared logs and Get Help
+    // env.MADEIRA_HELP_LINUX_LOG = 0   shares and Get Help reports do not add the Wine Linux game log
+    // Wine Linux writes the game's Wine output to Documents/logs/obelisk-linux-game-<uuid>.log (.log, so Get Help,
+    // which reads .txt, never picks it up). Add the end of the newest one if it changed in the last 2 hours.
+    static let linuxLogOn = MadeiraConfig.flag("MADEIRA_HELP_LINUX_LOG", fallback: true)
+    static func linuxGameLog(cap: Int = 300 * 1024) -> String {
+        guard linuxLogOn, let docs = ClaudeHelp.documents else { return "" }
+        let dir = docs.appendingPathComponent("logs", isDirectory: true)
+        let keys: [URLResourceKey] = [.contentModificationDateKey]
+        guard let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: keys) else { return "" }
+        func when(_ u: URL) -> Date { (try? u.resourceValues(forKeys: Set(keys)))?.contentModificationDate ?? .distantPast }
+        let newest = files.filter { $0.lastPathComponent.hasPrefix("obelisk-linux-game-") && $0.pathExtension == "log" }
+            .max { when($0) < when($1) }
+        guard let newest, Date().timeIntervalSince(when(newest)) < 2 * 3600,
+              let data = try? Data(contentsOf: newest, options: .mappedIfSafe), !data.isEmpty else { return "" }
+        let cut = data.count > cap
+        let text = String(decoding: data.suffix(cap), as: UTF8.self).components(separatedBy: .newlines)
+            .filter { !$0.uppercased().contains("AUTH_" + "PASSWORD") }.joined(separator: "\n")
+        var header = "\n\n## Wine Linux game log (" + newest.lastPathComponent
+        if cut { header += ", start cut to \(cap / 1024) KB" }
+        header += ")\n"
+        return header + PrivacyScrub.text(text)
     }
 }
 

@@ -1491,6 +1491,36 @@ struct JoystickKeyView: View {
     }
 }
 
+/// touch-dpad8: face of the one-piece 8-way D-pad. Eight arrows around the centre
+/// (the diagonals a little smaller, as on Anji Mito's picture); the direction the
+/// thumb is in is lit. `sector` is TouchPadAction.dpad8Sector, -1 = none.
+struct Dpad8Face: View {
+    let sector: Int
+    let diameter: CGFloat
+
+    /// env.MADEIRA_TOUCH_DPAD8 = 0 takes "8-way" out of the Controller list. App feature: on by default.
+    static var offered: Bool { MadeiraConfig.flag("MADEIRA_TOUCH_DPAD8", fallback: true) }
+
+    var body: some View {
+        ZStack {
+            ForEach(0..<8, id: \.self) { k in
+                let diagonal = k % 2 == 1
+                Image(systemName: "arrowtriangle.up.fill")
+                    .font(.system(size: diameter * (diagonal ? 0.15 : 0.19), weight: .semibold))
+                    .foregroundStyle(.white.opacity(k == sector ? 1.0 : 0.6))
+                    .scaleEffect(k == sector ? 1.18 : 1.0)
+                    .offset(y: -diameter * (diagonal ? 0.33 : 0.34))
+                    .rotationEffect(.degrees(Double(k) * 45))
+            }
+            Circle().fill(.white.opacity(sector >= 0 ? 0.30 : 0.16))
+                .frame(width: diameter * 0.16, height: diameter * 0.16)
+        }
+        .frame(width: diameter, height: diameter)
+        .accessibilityElement()
+        .accessibilityLabel("8-way D-pad")
+    }
+}
+
 // SwiftUI wrapper around the placeholder view.
 // iOS software-keyboard → Wine key events. Each character is mapped to a
 // US-layout virtual-key (+ shift where needed) and posted as a down/up pair;
@@ -1731,6 +1761,19 @@ struct ContentView: View {
                 Button("Cancel", role: .cancel) {}
             } message: { entry in
                 Text("\(entry.title) starts on Wine Linux, which needs a Linux runtime (about \(LinuxRuntimeRelease.pinned.size / 1_000_000) MB download) before its first start.")
+            }
+            // (linux-auto-windows) Play moved this game to Wine iOS: say why, then start it.
+            .alert("Starting on Wine iOS", isPresented: Binding(get: { engineSwitched != nil },
+                                                               set: { if !$0 { engineSwitched = nil } }),
+                   presenting: engineSwitched) { item in
+                Button("Play") {
+                    let entry = item.entry
+                    engineSwitched = nil
+                    Task { @MainActor in launchLibraryEntry(entry) }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: { item in
+                Text(item.message)
             }
             .alert("This game needs Steam", isPresented: Binding(get: { library.steamNeeded != nil },
                                                                  set: { if !$0 { library.steamNeeded = nil } })) {
@@ -3040,6 +3083,9 @@ struct ContentView: View {
     @State private var installCheckRunning: Int?
     /// (linux-default) A game that starts on Wine Linux by default, waiting for the Linux runtime.
     @State private var linuxRuntimeNeeded: LibraryEntry?
+    /// (linux-auto-windows) A game Play just moved from Wine Linux to Wine iOS, and why.
+    private struct EngineSwitch { let entry: LibraryEntry; let message: String }
+    @State private var engineSwitched: EngineSwitch?
 
     /// Play in the library (Library.swift): checks that a session can start,
     /// applies the entry's launch profile and runs the same full sequence as the
@@ -3055,6 +3101,15 @@ struct ContentView: View {
         var entry = entry
         let isNew = !library.entries.contains { $0.id == entry.id }
         if GameRecommendations.prepare(&entry, new: isNew) { library.save(entry) }
+        // (linux-auto-windows) a game set to Wine Linux on a device or config Wine Linux cannot serve is
+        // set to Wine iOS, and the player is told why before it starts (ObeliskLinuxSession.windowsEngineReason).
+        if entry.runsOnWineLinux, let why = ObeliskLinuxSession.windowsEngineReason(for: entry) {
+            entry.engine = "ios"
+            library.save(entry)
+            LogStore.shared.log("[linux-auto-windows] \(entry.title): set to Wine iOS: \(why.log); off: env.MADEIRA_LINUX_AUTO_WINDOWS = 0")
+            engineSwitched = EngineSwitch(entry: entry, message: why.player)
+            return
+        }
         // ADR-0036: a game set to Wine Linux takes its own route (ObeliskLinux.swift), JIT first.
         if entry.runsOnWineLinux {
             guard ObeliskLinuxSession.bundled else {
@@ -3076,6 +3131,24 @@ struct ContentView: View {
                 library.error = "Steam no longer lists this game as installed. Refresh the library and try again."; return
             }
             LogStore.shared.log("[steam-games] play app=\(appID)")
+            // (steam-update-trace) Dec 21 2026, Black Ops III player run on 0.2.216: Valve's client in
+            // Madeira Dock refused the launch with 19 (update required) -- `[dock-report] launch-update-wait=19`,
+            // retries 1..3, no install-record write after sign-in, 22 min waited, game never started. What
+            // Madeira's own library knew about this install at Play is in no log; this line says it. Log only.
+            // On for a game: env.MADEIRA_STEAM_UPDATE_TRACE = 1 in its own config (default off).
+            if MadeiraConfig.parse((entry.gameConfigText ?? "") + "\n" + GameProfile(windowsPath: entry.windowsPath).text)["env.MADEIRA_STEAM_UPDATE_TRACE"] == "1"
+                || MadeiraConfig.flag("MADEIRA_STEAM_UPDATE_TRACE", fallback: false) {
+                let owned = SteamOwnedLibrary.shared, model = SteamGamesModel.shared
+                let branch = model.branches[appID]
+                let latest = owned.game(appID)?.buildID(branch: branch)
+                LogStore.shared.log("[steam-update-trace] app=\(appID) fully-installed=\(game.installed ? 1 : 0) "
+                    + "managed=\(SteamInstallPaths.isManaged(library: game.library) ? 1 : 0) "
+                    + "record-build=\(model.builds[appID].map(String.init) ?? "-") branch=\(branch ?? "public") "
+                    + "steam-build=\(latest.map(String.init) ?? "-") "
+                    + "update-available=\(owned.updateAvailable(appID: appID, installedBuild: model.builds[appID], installedBranch: branch) ? 1 : 0) "
+                    + "depots=\(model.depots[appID]?.count ?? 0) downloading=\(owned.downloads[appID] != nil ? 1 : 0) "
+                    + "signed-in=\(owned.signedIn ? 1 : 0) library-enabled=\(SteamOwnedLibrary.enabled ? 1 : 0)")
+            }
             // madeira-install-check: the install record says much more is installed than the
             // folder holds (a game copied from a PC mid-update, an unfinished copy, a missing
             // folder). The folder walk runs off the main actor (at most 2 s), once per game per
@@ -4441,6 +4514,10 @@ struct ContentView: View {
                                 label: "app=\(game.id)")
             DockInstallers.prepare(game, drive: MadeiraDock.drive, prefix: MadeiraDock.prefix,
                                    others: MadeiraDock.games(drive: MadeiraDock.drive))
+            // The game's own registry seeds (env.MADEIRA_REG_SEED), still with no session running.
+            let seedEntry: String = profile?.gameConfigText ?? ""
+            let seedFile: String = profile.map { GameProfile(windowsPath: $0.windowsPath).text } ?? ""
+            RegistrySeed.apply(configText: seedEntry + "\n" + seedFile, prefix: MadeiraDock.prefix, app: game.id)
             if DockInstallers.installsOnly {
                 // No host runs in this session: nothing will take the sign-in transfer.
                 MadeiraDock.cleanup()
@@ -4930,6 +5007,8 @@ enum ControlAction: Codable, Equatable, Hashable {
     }
     var padName: String? { if case .pad(let name) = self { return name }; return nil }
     var isPadStick: Bool { padName == "LS" || padName == "RS" }
+    /// touch-dpad8: the one-piece 8-way D-pad (TouchPadAction.dpad8).
+    var isPadDpad8: Bool { padName == TouchPadAction.dpad8 }
 
     // ------------------------------------------------------------------
     // HOW A VIRTUAL CONTROLLER BUTTON IS DRAWN. The shape is part of the
@@ -4990,7 +5069,7 @@ enum ControlAction: Codable, Equatable, Hashable {
         case .keyboardToggle:  return "⌨"
         case .joystickWASD:    return "WASD"
         case .joystickArrows:  return "↕"
-        case .pad(let n):      return n
+        case .pad(let n):      return n == TouchPadAction.dpad8 ? "D-pad" : n
         case .key(let vk):     return ControlAction.keyLabel(vk)
         }
     }
@@ -5650,6 +5729,9 @@ struct TouchControlButton: View {
         guard Self.latchEnabled, let e = control.extra else { return nil }
         switch e { case .key, .mouseLeft, .mouseRight, .mouseMiddle: return e; default: return nil }
     }
+    /// pad-latch: Latch on controller buttons (A, LB, RT, D↑, Start...). App feature, on by default;
+    /// env.MADEIRA_PAD_LATCH = 0 hides it and saved ones act as plain buttons.
+    static var padLatchEnabled: Bool { latchEnabled && MadeiraConfig.flag("MADEIRA_PAD_LATCH", fallback: true) }
     private var canLatch: Bool {
         switch control.action { case .key, .mouseLeft, .mouseRight, .mouseMiddle: return Self.latchEnabled; default: return false }
     }
@@ -5663,7 +5745,7 @@ struct TouchControlButton: View {
     @State private var dragCarryX = 0.0
     @State private var dragCarryY = 0.0
     /// (button-drag) env.MADEIRA_BUTTON_DRAG = 1: "Drag moves the mouse" is offered and honoured. Off by default.
-    static var dragEnabled: Bool { MadeiraConfig.flag("MADEIRA_BUTTON_DRAG", fallback: false) }
+    static var dragEnabled: Bool { MadeiraConfig.flag("MADEIRA_BUTTON_DRAG", fallback: true) }
     private var dragMoves: Bool {
         guard Self.dragEnabled, control.dragMouse == true else { return false }
         switch control.action { case .key, .mouseLeft, .mouseRight, .mouseMiddle: return true; default: return false }
@@ -5694,7 +5776,7 @@ struct TouchControlButton: View {
     }
     private var diameter: CGFloat { TouchControlsModel.diameter(control) }
     private var size: CGSize { TouchControlsModel.size(control) }
-    private var isStick: Bool { control.action.stickKeys != nil || control.action.isPadStick }
+    private var isStick: Bool { control.action.stickKeys != nil || control.action.isPadStick || control.action.isPadDpad8 }
     private var isSelected: Bool { m.editing && m.selected == control.id }
 
     /// The resting outline and the edit-mode selection ring, in the shape the
@@ -5762,6 +5844,12 @@ struct TouchControlButton: View {
                 }
                 .frame(width: diameter, height: diameter)
                 .glassFace(GlassShape(circle: true, solid: solid))
+            } else if control.action.isPadDpad8 {
+                Dpad8Face(sector: isDown ? TouchPadAction.dpad8Sector(x: Double(padVector.width),
+                                                                      y: Double(-padVector.height)) : -1,
+                          diameter: diameter)
+                    .frame(width: diameter, height: diameter)
+                    .glassFace(GlassShape(circle: true, tint: customTint, solid: solid))
             } else if control.action.stickKeys != nil {
                 // Reuse the portrait pad's face so both look and animate the
                 // same; scale it to whatever size this control was pinched to.
@@ -5820,7 +5908,8 @@ struct TouchControlButton: View {
         }
         .overlay {
             if let action = control.action.padName, !m.editing {
-                TouchPadSurface(control: control.id, action: action) { vector, down in
+                TouchPadSurface(control: control.id, action: action,
+                                latch: Self.padLatchEnabled && control.latch == true) { vector, down in
                     padVector = vector; isDown = down
                 }
             }
@@ -6230,7 +6319,7 @@ struct MappingPanel: View {
 
     /// env.MADEIRA_BUTTON_SIZE_TOOLS = 1: a typed size, "Same size as" and Duplicate under the Size
     /// slider. Off by default; nothing about a layout changes until one is used.
-    static var sizeToolsEnabled: Bool { MadeiraConfig.flag("MADEIRA_BUTTON_SIZE_TOOLS", fallback: false) }
+    static var sizeToolsEnabled: Bool { MadeiraConfig.flag("MADEIRA_BUTTON_SIZE_TOOLS", fallback: true) }
 
     private var sizeTools: some View {
         HStack(spacing: 8) {
@@ -6423,6 +6512,11 @@ struct MappingPanel: View {
                     }
                     .frame(minHeight: hig ? 44 : 0)
                 }
+                if TouchControlButton.padLatchEnabled, let n = control.action.padName, TouchPadAction.latchable(n) {
+                    optionToggle("Latch (tap on, tap off)", control.latch ?? false) { on in
+                        if let i = m.index(of: control.id) { m.controls[i].latch = on ? true : nil }
+                    }
+                }
                 if TouchControlButton.latchEnabled {
                     switch control.action {
                     case .key, .mouseLeft, .mouseRight, .mouseMiddle:
@@ -6490,6 +6584,7 @@ struct MappingPanel: View {
         let style = ButtonStyleOptions.enabled && a.stickKeys == nil && !a.isPadStick
         var latch = false
         switch a { case .key, .mouseLeft, .mouseRight, .mouseMiddle: latch = TouchControlButton.latchEnabled; default: break }
+        if let n = a.padName, TouchPadAction.latchable(n) { latch = TouchControlButton.padLatchEnabled }
         let gyro = MadeiraConfig.flag("MADEIRA_GYRO_BUTTONS") && !a.isPad && !a.isPadStick && a.stickKeys == nil
         var drag = false
         switch a { case .key, .mouseLeft, .mouseRight, .mouseMiddle: drag = TouchControlButton.dragEnabled; default: break }
@@ -6599,7 +6694,8 @@ struct MappingPanel: View {
                 .fixedSize(horizontal: false, vertical: true)
             section("Face", [("A", .pad("A")), ("B", .pad("B")), ("X", .pad("X")), ("Y", .pad("Y"))])
             section("D-pad", [("D↑", .pad("D↑")), ("D↓", .pad("D↓")),
-                              ("D←", .pad("D←")), ("D→", .pad("D→"))])
+                              ("D←", .pad("D←")), ("D→", .pad("D→"))]
+                             + (Dpad8Face.offered ? [("8-way", .pad(TouchPadAction.dpad8))] : []))
             section("Bumpers & triggers", [("LB", .pad("LB")), ("RB", .pad("RB")),
                                            ("LT", .pad("LT")), ("RT", .pad("RT"))])
             section("Sticks", [("LS", .pad("LS")), ("RS", .pad("RS")),

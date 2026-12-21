@@ -381,11 +381,30 @@ extern int __pthread_kill( mach_port_t, int );
 /* madeira fix-marker: bcd-sendport-cache-1
  * Port of Upstream Madeira #656 (TimmyTurner51) as carried by BCD 0.1.1009 (thebcd69,
  * https://github.com/thebcd69/bcd-games commit 438afa4): cache the client thread's Mach send right on
- * struct thread instead of extracting and releasing one for every signal. */
-/* camhoc/wine madeira-11.22 does not define thread->ios_send_port in server/thread.h. */
+ * struct thread instead of extracting and releasing one for every signal.
+ * Madeira change (Dec 11 2026): OFF by default. env.MADEIRA_SENDPORT_CACHE = 1 in ONE game's own config
+ * turns it on; unset or 0 runs the code before this fix, unchanged. Read once per process. */
+static int ios_sendport_cache_on(void)
+{
+    static int state = -1;
+    if (state < 0)
+    {
+        const char *e = getenv( "MADEIRA_SENDPORT_CACHE" );
+        state = (e && e[0] == '1' && !e[1]) ? 1 : 0;
+        fprintf( stderr, "[sendport-cache] rev=compat-sendport-cache-1 %s\n",
+                 state ? "on (MADEIRA_SENDPORT_CACHE=1)" : "off" );
+    }
+    return state;
+}
+
+/* Upstream Madeira #656 (TimmyTurner51): release a thread's cached Mach send right.
+ * Called from destroy_thread() and from the ESRCH path below, so the right is never leaked.
+ * With the switch off the field stays 0 and this returns at once. */
 void release_thread_send_port( struct thread *thread )
 {
-    (void)thread;
+    if (!thread->ios_send_port) return;
+    mach_port_deallocate( mach_task_self(), (mach_port_t)thread->ios_send_port );
+    thread->ios_send_port = 0;
 }
 
 int send_thread_signal( struct thread *thread, int sig )
@@ -393,7 +412,33 @@ int send_thread_signal( struct thread *thread, int sig )
     int ret = -1;
     mach_port_t process_port = get_process_port( thread->process );
 
-    if (thread->unix_pid != -1 && process_port)
+    if (thread->unix_pid != -1 && process_port && ios_sendport_cache_on())
+    {
+        mach_port_t port = (mach_port_t)thread->ios_send_port;
+
+        if (!port)
+        {
+            /* Derive the thread's send right ONCE and cache it on struct thread;
+             * released in destroy_thread() or on ESRCH below. */
+            mach_msg_type_name_t type;
+
+            if (!mach_port_extract_right( process_port, thread->unix_tid,
+                                          MACH_MSG_TYPE_COPY_SEND, &port, &type ))
+                thread->ios_send_port = (unsigned int)port;
+            else errno = ESRCH;
+        }
+
+        if (thread->ios_send_port)
+            ret = __pthread_kill( (mach_port_t)thread->ios_send_port, sig );
+
+        if (ret == -1 && errno == ESRCH) /* thread got killed */
+        {
+            release_thread_send_port( thread );
+            thread->unix_pid = -1;
+            thread->unix_tid = -1;
+        }
+    }
+    else if (thread->unix_pid != -1 && process_port)
     {
         mach_msg_type_name_t type;
         mach_port_t port;

@@ -168,6 +168,26 @@ enum GameFixToggles {
             title: "A Windows service fails to start",
             note: "Lets a 32-bit game start Windows' service manager.",
             build: 219, proven: false, steam: [223670, 17410], exes: ["fifa.exe", "fut12go.exe", "f1_2013.exe", "mirrorsedge.exe"], words: ["fifa 12", "fables", "mirror's edge", "f1 2013"]),
+        Fix(id: "self-vm-write",
+            lines: one("env.MADEIRA_SELF_VM_WRITE"),
+            title: "Closes early in the game (Forza)",
+            note: "Lets the game write into its own memory.",
+            build: 223, proven: false, steam: [1551360], exes: ["forzahorizon5.exe"], words: ["forza horizon 5"]),
+        Fix(id: "tiny-window-table",
+            lines: one("env.MADEIRA_TINY_WINDOW_FIX"),
+            title: "The picture shows as a small strip",
+            note: "Sizes a tiny game window to the screen.",
+            build: 223, proven: false, steam: [227300, 270880], exes: ["eurotrucks2.exe", "amtrucks.exe"], words: ["euro truck simulator 2", "american truck simulator"]),
+        Fix(id: "exe-window-end-parent-wait",
+            lines: one("env.MADEIRA_EXE_WINDOW_END_PARENT_IN_WAIT"),
+            title: "Closes when starting from the launcher",
+            note: "Lets a launcher that waits for its game hand over the game's address range.",
+            build: 223, proven: false, steam: [3717330], exes: ["yakuzakiwami_r.exe"], words: ["yakuza kiwami r"]),
+        Fix(id: "dxmt-nv12",
+            lines: [Line(key: "env.MADEIRA_NV12", value: "1"), Line(key: "env.MADEIRA_WG_AVC_APERTURE", value: "1")],
+            title: "Videos show wrong or not at all",
+            note: "Turns on video textures and the full video frame.",
+            build: 223, proven: false, steam: [4150720], exes: ["pukey_goddess_shot_trick-win64-shipping.exe"], words: ["drunken goddess"]),
     ]
 
     // MARK: Which fixes a game gets
@@ -194,7 +214,11 @@ enum GameFixToggles {
 
     /// This build already turns the fix on for this game by itself (a test default in a test build).
     static func onByMadeira(_ fix: Fix, exe: String, steamAppID: Int?, isTest: Bool = TestDefaults.isTestBuild,
-                            testDefaults: Bool = TestDefaults.enabled) -> Bool {
+                            testDefaults: Bool = TestDefaults.enabled, auto: Bool = TestDefaults.autoFixes) -> Bool {
+        // (game-fixes-auto) every build turns a one-line fix on by itself for its own game: no switch needed for it.
+        if fix.lines.count == 1, let first = fix.lines.first, first.key.hasPrefix("env."),
+           TestDefaults.autoOn(name: String(first.key.dropFirst(4)), value: first.value, exe: exe, steamAppID: steamAppID,
+                               auto: auto) { return true }
         guard isTest, testDefaults, let first = fix.lines.first, let o = catalog[first.key],
               !o.testDefault.isEmpty, o.testDefault == first.value else { return false }
         return o.testGames.isEmpty || TestDefaults.matches(o.testGames, exe: exe, steamAppID: steamAppID)

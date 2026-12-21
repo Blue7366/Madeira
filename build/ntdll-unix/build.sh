@@ -65,7 +65,6 @@ compile_one() {
         SUCCEEDED=$((SUCCEEDED + 1))
     else
         echo "FAILED"
-        cat "$OBJ_DIR/$name.err" >&2 || true
         FAILED=$((FAILED + 1))
         FAILED_FILES="$FAILED_FILES $name"
     fi
@@ -102,7 +101,6 @@ compile_unixlib() {
         SUCCEEDED=$((SUCCEEDED + 1))
     else
         echo "FAILED"
-        cat "$OBJ_DIR/$name.err" >&2 || true
         FAILED=$((FAILED + 1))
         FAILED_FILES="$FAILED_FILES $name"
     fi
@@ -234,6 +232,37 @@ compile_one "$BUILD_DIR/nsi_ip_ios.c" "nsi_ip"
 # /usr/lib/libresolv.9.dylib through dlopen, so nothing is added to the app's link.
 compile_unixlib "$BUILD_DIR/dnsapi_unixlib_ios.c" "dnsapi_unixlib" "dnsapi" \
     -I"$WINE_SRC/dlls/dnsapi"
+# metalcl-ios: MetalCL's Wine unix side (OpenCL 3.1 on Metal, by BOR1NG / Avery
+# Felts, github.com/metalsharp/MetalCL 1.4.0, LGPL-3.0-or-later; sources kept
+# unchanged in build/metalcl-ios/src). Its cl* calls go through stubs
+# (metalcl_ios_tramp.S, written by build/metalcl-ios/gen-tramp.py) that
+# metalcl_ios_bind.c fills from gl/libMetalCL.dylib on metalcl.dll's first
+# call, so the app neither links nor loads MetalCL unless a game's config has
+# opencl = metalcl. unix.gen.c's table calls madeira_mcl_unix_init (the bind)
+# before MetalCL's own init. x64 programs only (virtual_ios.c binds no wow64
+# table: MetalCL's 32-bit route assumes guest pointers are host pointers).
+MCL="$REPO_ROOT/build/metalcl-ios"
+MCL_FLAGS=(-I"$MCL/src/include" -I"$MCL/src/gen" -I"$MCL/src/wine/unix" -I"$MCL/src/wine"
+    -D_WIN64 -Wno-deprecated-declarations)
+if [ -d "$MCL/src" ]; then
+compile_unixlib "$MCL/src/wine/unix/metalcl.c" "metalcl_unix" "metalcl" "${MCL_FLAGS[@]}"
+compile_unixlib "$MCL/src/gen/unix.gen.c" "metalcl_unix_gen" "metalcl" "${MCL_FLAGS[@]}" \
+    -Dmcl_unix_init=madeira_mcl_unix_init
+compile_one "$BUILD_DIR/metalcl_ios_bind.c" "metalcl_ios_bind"
+echo -n "  metalcl_ios_tramp... "
+python3 -I "$MCL/gen-tramp.py" "$MCL/syms.txt" "$MCL/src/include/CL" "$OBJ_DIR/metalcl_ios_tramp.S" >/dev/null
+if xcrun -sdk iphoneos clang -arch arm64 -isysroot "$SDK" -miphoneos-version-min=17.0 \
+    -c "$OBJ_DIR/metalcl_ios_tramp.S" -o "$OBJ_DIR/metalcl_ios_tramp.o" 2>"$OBJ_DIR/metalcl_ios_tramp.err"; then
+    echo "OK"; SUCCEEDED=$((SUCCEEDED + 1))
+else
+    echo "FAILED"; FAILED=$((FAILED + 1)); FAILED_FILES="$FAILED_FILES metalcl_ios_tramp"
+fi
+else
+    # 224: MetalCL's sources (build/metalcl-ios) are not in this tree yet: build the inert stub (MetalCL stays off,
+    # madeira_metalcl_enabled() is 0) so virtual_ios.c's reference to metalcl_unix_call_funcs still links.
+    compile_one "$BUILD_DIR/metalcl_ios_stub.c" "metalcl_ios_bind"
+    for n in metalcl_unix metalcl_unix_gen metalcl_ios_tramp; do compile_one "$BUILD_DIR/metalcl_ios_empty.c" "$n"; done
+fi
 # MADEIRA 2026-09-19: winegstreamer's unix side is GStreamer, which does not
 # exist on iOS -- so the Windows WMA decoder MFT (CLSID_CWMADecMediaObject ->
 # wmadmod.dll -> CLSID_wg_wma_decoder in winegstreamer.dll) was absent and
@@ -338,6 +367,7 @@ ar rcs "$OBJ_DIR/libntdll_unix.a" \
     "$OBJ_DIR/dwrite_unixlib.o" "$OBJ_DIR/dnsapi_unixlib.o" "$OBJ_DIR/opengl32_wgl.o" "$OBJ_DIR/opengl32_thunks.o" \
     "$OBJ_DIR/winevulkan_vulkan.o" "$OBJ_DIR/winevulkan_thunks.o" \
     "$OBJ_DIR/winegstreamer_unixlib.o" "$OBJ_DIR/wg_parser_apple_ios.o" \
+    "$OBJ_DIR/metalcl_unix.o" "$OBJ_DIR/metalcl_unix_gen.o" "$OBJ_DIR/metalcl_ios_bind.o" "$OBJ_DIR/metalcl_ios_tramp.o" \
     "$OBJ_DIR/alpc.o" "$OBJ_DIR/debug.o" "$OBJ_DIR/env.o" "$OBJ_DIR/file.o" \
     "$OBJ_DIR/loader.o" "$OBJ_DIR/loadorder.o" "$OBJ_DIR/process.o" "$OBJ_DIR/registry.o" \
     "$OBJ_DIR/security.o" "$OBJ_DIR/serial.o" "$OBJ_DIR/server.o" \

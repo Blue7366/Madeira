@@ -49,10 +49,9 @@ jobs:
           python3 tests/host/check-runtime-components.py
           python3 tests/host/check-ntdll-tls-sync.py
       - name: Check touch control layouts and editor
-        if: false
         run: python3 tests/host/check-control-presets.py
       - name: Check Steam connection recovery
-        if: false
+        if: hashFiles('tests/host/check-steam-cm-transport.py') != ''
         run: python3 tests/host/check-steam-cm-transport.py
       - id: sdk
         run: bash tools/build/ci-input-key.sh
@@ -413,39 +412,7 @@ jobs:
           pattern: runtime-*
           path: .runtime-cache
           merge-multiple: true
-      - name: Stage Obelisk Wine Linux
-        run: |
-          OBELISK_DIR="$PWD/.obelisk-stage"
-          rm -rf "$OBELISK_DIR"
-          mkdir -p "$OBELISK_DIR/core" "$OBELISK_DIR/dxmt" "$OBELISK_DIR/guest"
-          BASE="https://github.com/User-8753102/madeira-linux/releases/download/0.2.180-eac"
-          curl -fL --retry 3 "$BASE/ObeliskCore-0.2.180-eac.framework.zip" -o "$OBELISK_DIR/ObeliskCore.zip"
-          curl -fL --retry 3 "$BASE/DXMTNative-0.2.180-eac.framework.zip" -o "$OBELISK_DIR/DXMTNative.zip"
-          curl -fL --retry 3 "$BASE/obelisk-guestfiles-0.2.180-eac.tar.xz" -o "$OBELISK_DIR/guest.tar.xz"
-          unzip -q "$OBELISK_DIR/ObeliskCore.zip" -d "$OBELISK_DIR/core"
-          unzip -q "$OBELISK_DIR/DXMTNative.zip" -d "$OBELISK_DIR/dxmt"
-          tar -xf "$OBELISK_DIR/guest.tar.xz" -C "$OBELISK_DIR/guest"
-          CORE_FW="$(find "$OBELISK_DIR/core" -maxdepth 3 -type d -name 'ObeliskCore.framework' | head -n 1)"
-          DXMT_FW="$(find "$OBELISK_DIR/dxmt" -maxdepth 3 -type d -name 'DXMTNative.framework' | head -n 1)"
-          GUEST_DIR="$(dirname "$(find "$OBELISK_DIR/guest" -maxdepth 3 -type f -name 'runtime-id.txt' | head -n 1)")"
-          echo "MADEIRA_OBELISK_CORE_FRAMEWORK=$CORE_FW" >> "$GITHUB_ENV"
-          echo "MADEIRA_OBELISK_DXMT_FRAMEWORK=$DXMT_FW" >> "$GITHUB_ENV"
-          echo "MADEIRA_OBELISK_GUESTFILES=$GUEST_DIR" >> "$GITHUB_ENV"
-      - name: Stage Metal Shader Converter (D3D12)
-        run: |
-          DEST="app/Madeira/d3d12/libmetalirconverter.dylib"
-          if [ ! -f "$DEST" ]; then
-            TMP_IPA="$RUNNER_TEMP/madeira-og.ipa"
-            curl -fL --retry 3 "https://github.com/camhoc/Madeira/releases/download/0.2.221-og/Madeira.Nightly.221.og.ipa" -o "$TMP_IPA"
-            ENTRY="$(unzip -Z1 "$TMP_IPA" | grep 'libmetalirconverter\.dylib$' | head -n 1)"
-            [ -n "$ENTRY" ] || { echo "libmetalirconverter.dylib not found in $TMP_IPA" >&2; exit 1; }
-            unzip -p "$TMP_IPA" "$ENTRY" > "$DEST"
-            rm -f "$TMP_IPA"
-          fi
-          file "$DEST"
       - name: Build IPA
-        env:
-          MADEIRA_SKIP_IOS_LIB_SHA: "1"
         run: tools/build-ipa.sh
       - uses: actions/cache/save@v4
         with:

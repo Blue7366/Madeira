@@ -44,6 +44,21 @@ assert(up.ry == 32767 && up.rx == 0)
 let diagonal = TouchPadAction.sample("LS", x: 1, y: 1)
 assert(diagonal.lx == 23170 && diagonal.ly == 23170)
 assert(TouchPadAction.sample("LS", x: .nan, y: 1) == GamepadSample())
+// touch-dpad8: eight sectors, diagonals hold two D-pad bits, dead zone is neutral
+assert(TouchPadAction.supported("D8"))
+assert(TouchPadAction.sample("D8", x: 0, y: 1).buttons == 1)
+assert(TouchPadAction.sample("D8", x: 1, y: 1).buttons == 1 | 8)
+assert(TouchPadAction.sample("D8", x: 1, y: 0).buttons == 8)
+assert(TouchPadAction.sample("D8", x: 1, y: -1).buttons == 2 | 8)
+assert(TouchPadAction.sample("D8", x: 0, y: -1).buttons == 2)
+assert(TouchPadAction.sample("D8", x: -1, y: -1).buttons == 2 | 4)
+assert(TouchPadAction.sample("D8", x: -1, y: 0).buttons == 4)
+assert(TouchPadAction.sample("D8", x: -1, y: 1).buttons == 1 | 4)
+assert(TouchPadAction.sample("D8", x: 0.9, y: 0.3).buttons == 8)        // 71.6 deg: right, not diagonal
+assert(TouchPadAction.sample("D8", x: 0.1, y: 0.1).buttons == 0)        // inside the dead zone
+assert(TouchPadAction.sample("D8", x: .nan, y: 1) == GamepadSample())
+let d8 = TouchPadAction.sample("D8", x: 1, y: 1)
+assert(d8.lx == 0 && d8.ly == 0 && d8.lt == 0)                          // buttons only, no stick
 assert(GamepadSample.axis(-2) == -32768 && GamepadSample.axis(2) == 32767)
 var physical = GamepadSample(buttons: 0x1000, lt: 37, lx: 1000, ly: 2000)
 assert(GamepadSample.merge(physical: physical, touch: GamepadSample()) == physical)

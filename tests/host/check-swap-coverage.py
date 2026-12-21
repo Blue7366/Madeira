@@ -120,6 +120,10 @@ struct file_view { void *base; size_t size; unsigned int protect; };
 static inline int is_view_valloc( const struct file_view *view )
 { return !(view->protect & (SEC_FILE | SEC_RESERVE | SEC_COMMIT)); }
 static uintptr_t host_page_mask = 0x3fff;
+/* swap-small-map (224): the small-map names the swap band helpers read (a big map, as before) */
+static int ios_small_map;
+static ULONG_PTR ios_small_map_floor = 0x1000000000ul;
+static ULONG_PTR host_addr_space_limit = 0x8000000000ul;
 ULONG_PTR ios_fex_arena_base_unix = 0x7c00000000ULL, ios_fex_arena_end_unix = 0x8000000000ULL;
 void *ios_jit_rw_base_global = (void *)0x7000000000ULL;   /* numerically inside the band on purpose */
 void *ios_jit_rx_base_global = (void *)0x119400000ULL;

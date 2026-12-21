@@ -21,9 +21,6 @@ from pathlib import Path
 root = Path(__file__).resolve().parents[2]
 MARKER = b"[tls-jit-sync]"
 paths = [Path(p) for p in sys.argv[1:]] or [root / "app/Madeira/arm64ec-windows/ntdll.dll"]
-if not sys.argv[1:] and not paths[0].is_file():
-    print("SKIP: app/Madeira/arm64ec-windows/ntdll.dll not built yet")
-    sys.exit(0)
 source = root / "wine/dlls/ntdll/loader.c"
 if source.is_file() and MARKER.decode() not in source.read_text(errors="replace"):
     print("SKIP: the wine pin has no TLS index sync")

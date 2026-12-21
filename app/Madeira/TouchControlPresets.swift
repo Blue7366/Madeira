@@ -876,7 +876,7 @@ struct ControlLayoutMenu: View {
 //  - Edit opens the usual controls editor over a dark screen, outside any game.
 
 extension ControlPresetsModel {
-    static var managerEnabled: Bool { enabled && MadeiraConfig.flag("MADEIRA_LAYOUT_MANAGER", fallback: false) }
+    static var managerEnabled: Bool { enabled && MadeiraConfig.flag("MADEIRA_LAYOUT_MANAGER", fallback: true) }
 
     /// Copy a layout as a new custom one without touching the on-screen controls.
     @discardableResult func copyQuietly(_ id: String) -> String? {

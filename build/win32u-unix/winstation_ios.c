@@ -920,7 +920,7 @@ static unsigned int ios_request_desktop_window( struct user_thread_info *thread_
  * once more. The desktop window is detached from its creator at once (the
  * server releases the class), so it outlives this process.
  * MADEIRA_CHILD_DESKTOP=0 turns this off. Logs [child-desktop]. */
-static HDESK ios_child_desktop_reopen( void );
+static HDESK ios_child_desktop_reopen( char *why, size_t why_size );
 
 static BOOL ios_child_desktop_fixup( struct user_thread_info *thread_info, BOOL force,
                                      unsigned int first_status )
@@ -986,11 +986,12 @@ static BOOL ios_child_desktop_fixup( struct user_thread_info *thread_info, BOOL 
         const char *env = getenv( "MADEIRA_CHILD_DESKTOP_REOPEN" );
         if (env && env[0] && !(env[0] == '0' && !env[1]))
         {
-            HDESK reopened = ios_child_desktop_reopen();
+            char why[192] = "";
+            HDESK reopened = ios_child_desktop_reopen( why, sizeof(why) );
             unsigned int status3 = reopened ? ios_request_desktop_window( thread_info, force ) : 0;
-            ERR_(win)( "[child-desktop-reopen] pid=%04x tid=%04x: desktop %p -> %p, request %#x -> "
+            ERR_(win)( "[child-desktop-reopen] pid=%04x tid=%04x: desktop %p -> %p (%s), request %#x -> "
                        "top_window=%#x msg_window=%#x (off: env.MADEIRA_CHILD_DESKTOP_REOPEN = 0)\n",
-                       (int)pid, (int)GetCurrentThreadId(), desk_before, reopened, status3,
+                       (int)pid, (int)GetCurrentThreadId(), desk_before, reopened, why, status3,
                        (unsigned int)HandleToULong( thread_info->top_window ),
                        (unsigned int)HandleToULong( thread_info->msg_window ) );
         }
@@ -1230,34 +1231,55 @@ static const WCHAR *get_default_desktop( void *buf, size_t buf_size )
  * desktop for this process, the way winstation_init does for a process with none, but
  * also when the thread's current desktop handle is not valid here. Returns the new
  * thread desktop, or 0 when a step failed (nothing else is changed then). */
-static HDESK ios_child_desktop_reopen( void )
+static HDESK ios_child_desktop_reopen( char *why, size_t why_size )
 {
     static const WCHAR winsta0[] = {'W','i','n','S','t','a','0',0};
     char buffer[4096];
     OBJECT_ATTRIBUTES attr;
     UNICODE_STRING str;
-    HANDLE dir, winsta;
+    HANDLE dir, winsta, old_winsta = NtUserGetProcessWindowStation();
     HDESK desk;
 
+    /* child-desktop-reopen-steps: every step's result goes into the [child-desktop-reopen]
+     * line (Win32 last error after a failed NtUser call), so a failed reopen says where. */
     str.Buffer = (WCHAR *)winsta0;
     str.Length = str.MaximumLength = lstrlenW( str.Buffer ) * sizeof(WCHAR);
     dir = get_winstations_dir_handle();
     InitializeObjectAttributes( &attr, &str, OBJ_CASE_INSENSITIVE | OBJ_OPENIF, dir, NULL );
     winsta = NtUserCreateWindowStation( &attr, STANDARD_RIGHTS_REQUIRED | WINSTA_ALL_ACCESS, 0, 0, 0, 0, 0 );
     NtClose( dir );
-    if (!winsta) return 0;
-    NtUserSetProcessWindowStation( winsta );
+    if (!winsta)
+    {
+        snprintf( why, why_size, "winstation dir %p, open WinSta0 failed, error %u; process winstation was %p",
+                  dir, (unsigned int)RtlGetLastWin32Error(), old_winsta );
+        return 0;
+    }
+    if (!NtUserSetProcessWindowStation( winsta ))
+    {
+        snprintf( why, why_size, "WinSta0 %p (was %p), set process winstation failed, error %u",
+                  winsta, old_winsta, (unsigned int)RtlGetLastWin32Error() );
+        return 0;
+    }
 
     str.Buffer = (WCHAR *)get_default_desktop( buffer, sizeof(buffer) );
     str.Length = str.MaximumLength = lstrlenW( str.Buffer ) * sizeof(WCHAR);
     InitializeObjectAttributes( &attr, &str, OBJ_CASE_INSENSITIVE | OBJ_OPENIF, winsta, NULL );
     desk = NtUserCreateDesktopEx( &attr, NULL, NULL, 0, STANDARD_RIGHTS_REQUIRED | DESKTOP_ALL_ACCESS, 0 );
-    if (!desk) return 0;
+    if (!desk)
+    {
+        snprintf( why, why_size, "WinSta0 %p (was %p), open desktop %s failed, error %u",
+                  winsta, old_winsta, debugstr_w( str.Buffer ), (unsigned int)RtlGetLastWin32Error() );
+        return 0;
+    }
     if (!NtUserSetThreadDesktop( desk ))
     {
+        snprintf( why, why_size, "WinSta0 %p (was %p), desktop %s %p, set thread desktop failed, error %u",
+                  winsta, old_winsta, debugstr_w( str.Buffer ), desk, (unsigned int)RtlGetLastWin32Error() );
         NtUserCloseDesktop( desk );
         return 0;
     }
+    snprintf( why, why_size, "WinSta0 %p (was %p), desktop %s %p set for the thread",
+              winsta, old_winsta, debugstr_w( str.Buffer ), desk );
     return desk;
 }
 #endif

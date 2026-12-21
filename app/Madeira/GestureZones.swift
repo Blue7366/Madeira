@@ -214,7 +214,7 @@ final class GestureZoneView: UIView {
     // moving it afterwards drags with the button down, and lifting it lets go.
 
     /// env.MADEIRA_LOOK_CLICK_SIDES = 1: the zone panel offers click sides and the zone honours them. Off by default.
-    static var clickSidesEnabled: Bool { MadeiraConfig.flag("MADEIRA_LOOK_CLICK_SIDES", fallback: false) }
+    static var clickSidesEnabled: Bool { MadeiraConfig.flag("MADEIRA_LOOK_CLICK_SIDES", fallback: true) }
     /// How long a finger stays still before the button goes down, and how far it may wander meanwhile.
     static let sideHold = 0.3
     static let sideSlop: CGFloat = 10
@@ -395,7 +395,7 @@ final class GestureZoneView: UIView {
     }
 
     /// env.MADEIRA_SWIPE_COUNT = 1: swipe zones offer and honour "Count 1 to N". Off by default.
-    static var countEnabled: Bool { MadeiraConfig.flag("MADEIRA_SWIPE_COUNT", fallback: false) }
+    static var countEnabled: Bool { MadeiraConfig.flag("MADEIRA_SWIPE_COUNT", fallback: true) }
 
     /// A short press: long enough for a game polling at 30 Hz to see it.
     private func pulse(_ action: ControlAction) {

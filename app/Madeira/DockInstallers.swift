@@ -507,6 +507,63 @@ enum UnrealIniSeed {
     }
 }
 
+// MARK: - A game's registry seeds
+
+/// Registry values a game's own config asks for before its first start
+/// (`env.MADEIRA_REG_SEED` in the game's file), written into the Dock prefix like an
+/// install script's values: a value the prefix already has stays as it is, so the
+/// game's own later choice (or the player's) wins. Example, Shadow of the Tomb
+/// Raider starting on DirectX 11 (its launcher and Options > Display keep the choice
+/// in EnableDX12 under its Graphics key):
+///
+///     env.MADEIRA_REG_SEED = HKCU\Software\Eidos Montreal\Shadow of the Tomb Raider\Graphics\EnableDX12=dword:0
+///
+/// Entries are separated by ";": <HKCU|HKLM>\<key>\<value name>=dword:<hex>, at most 16.
+/// DWORD values only. `env.MADEIRA_REG_SEED_WRITE = 0` in madeira.cfg writes none.
+enum RegistrySeed {
+    static func values(_ text: String) -> [SteamInstallValue] {
+        var result: [SteamInstallValue] = []
+        for raw in text.split(separator: ";").prefix(16) {
+            let entry = raw.trimmingCharacters(in: .whitespaces)
+            guard let eq = entry.range(of: "=dword:", options: [.caseInsensitive, .backwards]),
+                  let number = UInt32(entry[eq.upperBound...].trimmingCharacters(in: .whitespaces), radix: 16) else { continue }
+            let path = entry[..<eq.lowerBound].trimmingCharacters(in: .whitespaces)
+            let hive: SteamInstallRun.Hive
+            let rest: Substring
+            if path.uppercased().hasPrefix("HKCU\\") { hive = .user; rest = path.dropFirst(5) }
+            else if path.uppercased().hasPrefix("HKLM\\") { hive = .machine; rest = path.dropFirst(5) }
+            else { continue }
+            guard let slash = rest.lastIndex(of: "\\") else { continue }
+            let key = String(rest[..<slash]), name = String(rest[rest.index(after: slash)...])
+            let parts = key.split(separator: "\\", omittingEmptySubsequences: false)
+            guard !key.isEmpty, !name.isEmpty, key.utf8.count < 512, name.utf8.count < 256,
+                  !parts.contains(where: { $0.isEmpty }), !entry.contains("\n"), !entry.contains("[") else { continue }
+            let value = SteamInstallValue(hive: hive, key: key, name: name, data: .dword(number), followsInstall: false)
+            if !result.contains(value) { result.append(value) }
+        }
+        return result
+    }
+
+    /// Writes the seeds of a game's config text into the prefix. Only while no session runs.
+    @MainActor static func apply(configText: String?, prefix: URL, app: Int) {
+        guard let text = configText, let list = MadeiraConfig.parse(text)["env.MADEIRA_REG_SEED"], !list.isEmpty else { return }
+        guard SteamSignIn.flag("MADEIRA_REG_SEED_WRITE", default: true) else {   // 0: a game's registry seeds are not written
+            LogStore.shared.log("[reg-seed] app=\(app) off (MADEIRA_REG_SEED_WRITE=0)"); return
+        }
+        let seeds = Self.values(list)
+        guard !seeds.isEmpty else {
+            LogStore.shared.log("[reg-seed] app=\(app) no usable entry in env.MADEIRA_REG_SEED", level: .error); return
+        }
+        do {
+            let written = try SteamInstallRegistry.write(seeds, prefix: prefix)
+            LogStore.shared.log("[reg-seed] app=\(app) values=\(seeds.count) written=\(written)"
+                                + " (a value already in the prefix stays)")
+        } catch {
+            LogStore.shared.log("[reg-seed] app=\(app) not written: \(error.localizedDescription)", level: .error)
+        }
+    }
+}
+
 // MARK: - Planning, the batch and its results
 
 /// What a Dock start does with one install-script program.

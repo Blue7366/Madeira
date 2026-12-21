@@ -1988,6 +1988,34 @@ static void ios_exe_win_arm_end_parent(void)
              ios_exewin_end_parent_peb, (unsigned int)ios_exewin_end_parent_tid, grace_ms );
 }
 
+/* exe-window-end-parent-wait (Dec 21 2026): the check above runs only when the arming thread
+ * starts a server call. A launcher that starts the game and then WAITS for it (one blocking
+ * NtWaitForSingleObject on the child's handle, entered before the grace time is over) makes no
+ * further call, so it is never ended and the game gives up after MADEIRA_EXE_WINDOW_WAIT_MS with
+ * c0000018 (Yakuza Kiwami R, 216 iPad16,3: startup.exe "end-parent armed" ... YakuzaKiwami_R.exe
+ * "gave up waiting for the fixed base after 10000 ms (state=OWNED)", then "failed to create main
+ * module ... status c0000018"; "end-parent disarmed" only after the game had given up).
+ * Returns the ms left in the grace time when the calling thread is the armed one and
+ * env.MADEIRA_EXE_WINDOW_END_PARENT_IN_WAIT = 1 (off by default; per game), else -1.
+ * server_wait (server_ios.c) then caps an endless wait at that point and runs the check. */
+int ios_exe_win_end_parent_wait_ms(void)
+{
+    static int on = -1;
+    double left;
+
+    if (!__atomic_load_n( &ios_exewin_end_parent_armed, __ATOMIC_ACQUIRE )) return -1;
+    if (on < 0)
+    {
+        const char *e = getenv( "MADEIRA_EXE_WINDOW_END_PARENT_IN_WAIT" );
+        on = e && e[0] == '1';
+    }
+    if (!on) return -1;
+    if (NtCurrentTeb()->Peb != ios_exewin_end_parent_peb) return -1;
+    if (HandleToULong( NtCurrentTeb()->ClientId.UniqueThread ) != ios_exewin_end_parent_tid) return -1;
+    left = ios_exewin_end_parent_at - ios_child_now();
+    return left <= 0 ? 0 : (int)(left * 1000.0) + 1;
+}
+
 /* Called by wine_server_call (server_ios.c) while armed, only outside every uninterrupted
  * section. Returns when nothing is to be done; does not return when it ends the process. */
 void ios_exe_win_end_parent_check(void)

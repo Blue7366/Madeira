@@ -7064,7 +7064,30 @@ static int mad_air_resolve(struct mad_exec *e, const struct mad_rootsig *rs, con
  * would fetch the wrong stream, so the mask travels with the pipeline.
  * Entry layout is airconv's dxmt_vertex_buffer_entry: { device u8 *base,
  * uint stride, uint length }. */
-#define MAD_AIR_VB_TABLE_INDEX 16u
+/* The DXBC compiler's fixed Metal buffer indices (airconv_public.h,
+ * SM50_BINDING_INDEX_*, renumbered upstream from 16/20/21/27-30 to 0..7).
+ * This file cannot include that header, so the values are restated here and
+ * madeira_ir_unix.mm static_asserts them: binding anywhere else leaves every
+ * DXBC pipeline reading unbound slots (zero vertices, zero constants, black). */
+/* d3d12-dxbc-slots (port of samuaz's step 81, Dec 21 2026): OFF unless the
+ * game's own config has env.MADEIRA_D3D12_DXBC_SLOTS = 1; off binds the old
+ * numbers (16/20/21/27-30) exactly as before this fix. */
+static int mad_dxbc_slots_pe(void) {
+    static int on = -1;
+    if (on < 0) {
+        char v[4]; DWORD n = GetEnvironmentVariableA("MADEIRA_D3D12_DXBC_SLOTS", v, sizeof v);
+        on = (n == 1 && v[0] == '1') ? 1 : 0;
+        if (on) d3d12_log("[madeira-d3d12] d3d12-dxbc-slots: on: DXBC buffers bound at SM50_BINDING_INDEX 0-7 (old 16/20/21/27-30)\n");
+    }
+    return on;
+}
+#define MAD_AIR_BIND_CB        (mad_dxbc_slots_pe() ? 0u : 29u)   /* SM50_BINDING_INDEX_CONSTANT_BUFFER  */
+#define MAD_AIR_BIND_ARG       (mad_dxbc_slots_pe() ? 1u : 30u)   /* SM50_BINDING_INDEX_ARGUMENT_TABLE   */
+#define MAD_AIR_VB_TABLE_INDEX (mad_dxbc_slots_pe() ? 2u : 16u)   /* SM50_BINDING_INDEX_VERTEX_BUFFER    */
+#define MAD_AIR_BIND_IB        (mad_dxbc_slots_pe() ? 3u : 20u)   /* SM50_BINDING_INDEX_INDEX_BUFFER     */
+#define MAD_AIR_BIND_DRAWARGS  (mad_dxbc_slots_pe() ? 4u : 21u)   /* SM50_BINDING_INDEX_DRAW_ARGUMENTS   */
+#define MAD_AIR_BIND_CB2       (mad_dxbc_slots_pe() ? 6u : 27u)   /* SM50_BINDING_INDEX_CONSTANT_BUFFER2 */
+#define MAD_AIR_BIND_ARG2      (mad_dxbc_slots_pe() ? 7u : 28u)   /* SM50_BINDING_INDEX_ARGUMENT_TABLE2  */
 struct mad_air_vb_entry { UINT64 base; UINT32 stride; UINT32 length; };
 
 static int mad_air_build_vb_table_mask(struct mad_exec *e, const struct mad_pso *pso, UINT slot_mask,   /* ml1083: mask of the stage being bound */
@@ -9072,7 +9095,7 @@ tess_go:
          * the start index is in ELEMENTS and the index buffer is bound at its
          * view's base, the object function adds the two. */
         if (!exec_ring_take_z(e, 1, 64, &dab, &daboff, &dcpu, &dgpu)) { MAD_SKIP(e); return; }   /* ml1130 */
-        gs_daboff = daboff;   /* ml1147: the geometry draw re-points object buffer 21 at this offset */
+        gs_daboff = daboff;   /* ml1147: the geometry draw re-points object buffer MAD_AIR_BIND_DRAWARGS at this offset */
         if (c->kind == MC_DRAW_INDEXED) {
             dp[0] = c->u.drawi.icount; dp[1] = c->u.drawi.inst ? c->u.drawi.inst : 1; dp[2] = c->u.drawi.start;
             dp[3] = (UINT32)c->u.drawi.base; dp[4] = c->u.drawi.istart;
@@ -9081,8 +9104,8 @@ tess_go:
         }
         memcpy(dcpu, dp, sizeof dp);
         if (vbt)  MAD_SETBUF(WMTRenderCommandSetObjectBuffer, vbt, vbtoff, MAD_AIR_VB_TABLE_INDEX);
-        MAD_SETBUF(WMTRenderCommandSetObjectBuffer, dab, daboff, 21);
-        if (c->kind == MC_DRAW_INDEXED && e->ib && e->ib->buffer) MAD_SETBUF(WMTRenderCommandSetObjectBuffer, e->ib->buffer, e->ib_off, 20);
+        MAD_SETBUF(WMTRenderCommandSetObjectBuffer, dab, daboff, MAD_AIR_BIND_DRAWARGS);
+        if (c->kind == MC_DRAW_INDEXED && e->ib && e->ib->buffer) MAD_SETBUF(WMTRenderCommandSetObjectBuffer, e->ib->buffer, e->ib_off, MAD_AIR_BIND_IB);
         if (vcb)  MAD_SETBUF(WMTRenderCommandSetObjectBuffer, vcb, vcboff, tv->obj[tfmt].vs.cb_bind);
         if (varg) MAD_SETBUF(WMTRenderCommandSetObjectBuffer, varg, vargoff, tv->obj[tfmt].vs.arg_bind);
         if (hcb)  MAD_SETBUF(WMTRenderCommandSetObjectBuffer, hcb, hcboff, tv->obj[tfmt].hs.cb_bind);
@@ -19581,11 +19604,12 @@ static int mad_tess_build(struct mad_device *d, struct mad_rootsig *rs, struct m
         mp.depth_pixel_format = rp->depth_pixel_format; mp.stencil_pixel_format = rp->stencil_pixel_format;
         mp.object_function = t->obj[fmt].fn; mp.mesh_function = t->ds_fn; mp.fragment_function = p->ps_fn;
         /* The compiler's fixed bindings (DXMT d3d11_pipeline_ts.cpp): vertex-buffer
-         * table 16, draw arguments 21, vertex tables 27/28, hull tables 29/30 on
-         * the object stage; domain tables 29/30 on the mesh stage. */
-        mp.immutable_object_buffers = (1u << 16) | (1u << 21) | (1u << 27) | (1u << 28) | (1u << 29) | (1u << 30);
-        mp.immutable_mesh_buffers = (1u << 29) | (1u << 30);
-        mp.immutable_fragment_buffers = (1u << 29) | (1u << 30);
+         * table, draw arguments, vertex tables (CB2/ARG2), hull tables on the
+         * object stage; domain tables on the mesh stage (MAD_AIR_BIND_*). */
+        mp.immutable_object_buffers = (1u << MAD_AIR_VB_TABLE_INDEX) | (1u << MAD_AIR_BIND_DRAWARGS) | (1u << MAD_AIR_BIND_CB2) |
+                                      (1u << MAD_AIR_BIND_ARG2) | (1u << MAD_AIR_BIND_CB) | (1u << MAD_AIR_BIND_ARG);
+        mp.immutable_mesh_buffers = (1u << MAD_AIR_BIND_CB) | (1u << MAD_AIR_BIND_ARG);
+        mp.immutable_fragment_buffers = (1u << MAD_AIR_BIND_CB) | (1u << MAD_AIR_BIND_ARG);
         mp.payload_memory_length = 0;   /* Apple7+: the object function declares its own payload */
         mp.mesh_tgsize_is_multiple_of_sgwidth = true;
         mp.object_tgsize_is_multiple_of_sgwidth = true;
@@ -19689,13 +19713,13 @@ static int mad_gsx_build(struct mad_device *d, struct mad_rootsig *rs, struct ma
         mp.raster_sample_count = rp->raster_sample_count;
         mp.depth_pixel_format = rp->depth_pixel_format; mp.stencil_pixel_format = rp->stencil_pixel_format;
         mp.object_function = t->obj[fmt].fn; mp.mesh_function = t->ds_fn; mp.fragment_function = p->ps_fn;
-        /* DXMT's fixed bindings for a geometry pipeline: vertex-buffer table 16,
-         * draw arguments 21, vertex tables 29/30 on the object stage; geometry
-         * tables 29/30 on the mesh stage; the pixel stage's 29/30. The payload
+        /* DXMT's fixed bindings for a geometry pipeline: vertex-buffer table,
+         * draw arguments, vertex tables on the object stage; geometry tables on
+         * the mesh stage; the pixel stage's tables (MAD_AIR_BIND_*). The payload
          * is DXMT's size; its object threadgroups are 30 or 32 wide. */
-        mp.immutable_object_buffers = (1u << 16) | (1u << 21) | (1u << 29) | (1u << 30);
-        mp.immutable_mesh_buffers = (1u << 29) | (1u << 30);
-        mp.immutable_fragment_buffers = (1u << 29) | (1u << 30);
+        mp.immutable_object_buffers = (1u << MAD_AIR_VB_TABLE_INDEX) | (1u << MAD_AIR_BIND_DRAWARGS) | (1u << MAD_AIR_BIND_CB) | (1u << MAD_AIR_BIND_ARG);
+        mp.immutable_mesh_buffers = (1u << MAD_AIR_BIND_CB) | (1u << MAD_AIR_BIND_ARG);
+        mp.immutable_fragment_buffers = (1u << MAD_AIR_BIND_CB) | (1u << MAD_AIR_BIND_ARG);
         mp.payload_memory_length = 16256;
         t->obj[fmt].rps = MTLDevice_newMeshRenderPipelineState(d->mtl_device, &mp, &err);
         if (err) mad_log_nserror("geometry mesh pipeline", err);
