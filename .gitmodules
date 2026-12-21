@@ -4,8 +4,8 @@
 	branch = madeira/fex-2611-209
 [submodule "wine"]
 	path = wine
-	url = https://github.com/willfaust/wine.git
-	branch = madeira-lgpl
+	url = https://github.com/camhoc/wine.git
+	branch = madeira-11.22
 [submodule "dxmt"]
 	path = dxmt
 	url = https://github.com/camhoc/dxmt.git
