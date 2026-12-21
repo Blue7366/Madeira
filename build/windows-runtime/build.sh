@@ -7,6 +7,11 @@ TC="$R/toolchains/llvm-mingw-20260421-ucrt-macos-universal/bin"
 export PATH="$TC:$PATH"
 export JOBS="${JOBS:-$(sysctl -n hw.ncpu)}"
 bash "$R/tools/build/build-wine.sh"
+# Fix upstream camhoc/wine bug: device_instance_is_disabled expects const WCHAR *
+if grep -q 'device_instance_is_disabled( instance, &override )' "$R/wine/dlls/dinput/joystick_ios.c"; then
+    sed -i.bak 's/device_instance_is_disabled( instance, &override )/device_instance_is_disabled( instance->tszInstanceName, \&override )/' "$R/wine/dlls/dinput/joystick_ios.c"
+    rm -f "$R/wine/dlls/dinput/joystick_ios.c.bak"
+fi
 modules=()
 while IFS= read -r name; do
     [ "$name" = ntdll ] || modules+=("$name")
