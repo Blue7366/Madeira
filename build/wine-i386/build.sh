@@ -95,6 +95,12 @@ if [ $# -eq 0 ] || is_in d3d9-wined3d "$@"; then TARGETS+=("$D3D9_WINED3D"); fi
 [ ${#TARGETS[@]} -gt 0 ] || { echo "no i386 targets matched" >&2; exit 2; }
 echo "== ${#TARGETS[@]} i386 modules (skipped by policy: ${#SKIP[@]} names) =="
 
+# Fix upstream camhoc/wine bug: device_instance_is_disabled expects const WCHAR *
+if grep -q 'device_instance_is_disabled( instance, &override )' "$R/wine/dlls/dinput/joystick_ios.c"; then
+    sed -i.bak 's/device_instance_is_disabled( instance, &override )/device_instance_is_disabled( instance->tszInstanceName, \&override )/' "$R/wine/dlls/dinput/joystick_ios.c"
+    rm -f "$R/wine/dlls/dinput/joystick_ios.c.bak"
+fi
+
 # -------------------------------------------------------------------- build
 cd "$B"
 set +e
