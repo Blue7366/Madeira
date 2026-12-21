@@ -89,7 +89,7 @@ index 4205989..7a4b728 100644
    offsetof(FEXCore::Core::CpuStateFrame, IosGuestBranchHistory) |
 @@ -1633,6 +1651,20 @@ NTSTATUS ProcessInit() {
      (_stricmp(HistoryName.c_str(), "Launcher.exe") == 0 && !(HistoryOpt && HistoryOpt[0] == '0'));
-   LogMan::Msg::IFmt("FEX: branch-history-v1 madeira-cmp enabled={} exe={}",
+   LogMan::Msg::IFmt("FEX: branch-history-v1 madeira-bcd enabled={} exe={}",
                     FEXCore::Core::IosGuestBranchTraceEnabled != 0, AppConfigName);
 +  /* madeira [crashmailer-dump] rev=crashmailer-dump-1: branch-history-v1 keeps only 8 exit edges per thread, so it
 +   * cannot give the last 4096 blocks. The ml1205 block ring can (4096 entries per thread, ~10 instructions per block
