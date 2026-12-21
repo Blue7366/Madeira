@@ -29,6 +29,8 @@ cmake -S "$SRC_DIR" -B "$OBJ_DIR" -G Ninja \
     -DCMAKE_CXX_COMPILER="$LLVM_MINGW/bin/x86_64-w64-mingw32-clang++" \
     -DCMAKE_RC_COMPILER="$LLVM_MINGW/bin/x86_64-w64-mingw32-windres" \
     -DWIDL="$LLVM_MINGW/bin/x86_64-w64-mingw32-widl" \
+    -DCMAKE_C_STANDARD=23 \
+    -DCMAKE_C_FLAGS="-std=gnu23" \
     -DENABLE_TESTS=OFF \
     -DCMAKE_BUILD_TYPE=Release
 
