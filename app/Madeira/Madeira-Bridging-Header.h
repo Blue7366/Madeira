@@ -12,6 +12,8 @@
 #import "SwiftSteam/lzma_shim.h"
 // itch.io .7z downloads (ItchArchive.swift): a streaming 7z reader over liblzma and zlib.
 #import "SwiftItch/itch_7z.h"
+// wcp-import: .wcp (xz tar) unpack and DLL kind (SwiftWCP/wcp_untar.c).
+#import "SwiftWCP/wcp_untar.h"
 // On-device remote pairing for Built-in StikJIT (build/rppairing-ios, JITPairing.swift).
 #import "MadeiraRPPairing.h"
 // madeira-bcd: the bundled prefix template, read by the Dock's Reset (DockReset.swift).
@@ -20,6 +22,13 @@
 
 // Wine file-based logging (server_ios.c)
 void wine_log_set_file(const char *path);
+
+// (game-child-exit) The child-process table as text (build/ntdll-unix/process_ios.c): one line per
+// process, tab-separated; LogTrail.gameChildEnd reads the ended ones for the [game-end] line.
+int madeira_child_report(char *buf, int len);
+// respawn-guard (process_ios.c): the image a self-respawn loop was stopped for this session, "" when none.
+int madeira_respawn_guard_image(char *buf, int len);
+void madeira_respawn_guard_reset(void);
 
 // UI log callback (wine_log_ios.c) — forwards C logs to Swift UI
 typedef void (*wine_ui_log_callback_t)(const char *message);
@@ -40,6 +49,7 @@ void madeira_bg_cpu_stats(double *cpu_s, double *wall_s, double *held_s);
 // Metal command buffers off the main thread wait while Madeira is inactive
 // (Winios/MetalBackgroundGate.m). Returns the number of classes wrapped.
 int madeira_metal_gate_install(void);
+void madeira_metal_gate_skip_system(int on);
 
 // DXMT present counter (winemetal_unix.c) — for SwiftUI FPS overlay
 #include <stdint.h>
@@ -111,3 +121,7 @@ int madeira_d3d12_canary_run_log(const char *fixture_dir, const char *dylib_path
  * what was applied, for the [hwinput] log. */
 void madeira_phone_pointer_setup(void);
 const char *madeira_phone_pointer_status(void);
+
+/* DonorPool.m: donated regions mapped together for Wine Linux's swap tier (LKD_SWAP_DONOR).
+ * Returns the bytes mapped at *base, or 0. Blocks up to ~15 s. */
+unsigned long long ObeliskLinuxDonorStart(long megabytes, unsigned long long *base);

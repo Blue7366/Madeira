@@ -1,0 +1,2366 @@
+diff --git a/src/airconv/shaders/air_tessellation.metal b/src/airconv/shaders/air_tessellation.metal
+index e6705d8..9cbcaa5 100644
+--- a/src/airconv/shaders/air_tessellation.metal
++++ b/src/airconv/shaders/air_tessellation.metal
+@@ -1,3 +1,4 @@
++// madeira-wsl: 4-arg atomics (__METAL_MEMORY_FLAGS_NONE__ not passed)
+ #include <metal_stdlib>
+ 
+ using namespace metal;
+diff --git a/src/d3d11/d3d11_context_def.cpp b/src/d3d11/d3d11_context_def.cpp
+index 40d383d..ec324ab 100644
+--- a/src/d3d11/d3d11_context_def.cpp
++++ b/src/d3d11/d3d11_context_def.cpp
+@@ -363,7 +363,8 @@ public:
+         WARN("DeferredContext: An occclusion query End() is called without corresponding Begin()");
+         return;
+       }
+-      promote_flush = true;
++      if (!d3d11OcclusionNoFlushEnabled())
++        promote_flush = true;
+       EmitST([query_id = building_query->second.second](ArgumentEncodingContext &enc) mutable {
+         enc.endVisibilityResultQuery(enc.currentDeferredVisibilityQuery(query_id));
+       });
+diff --git a/src/d3d11/d3d11_context_imm.cpp b/src/d3d11/d3d11_context_imm.cpp
+index 253e575..86b29a1 100644
+--- a/src/d3d11/d3d11_context_imm.cpp
++++ b/src/d3d11/d3d11_context_imm.cpp
+@@ -1,3 +1,4 @@
++#include <atomic>
+ #include "config/config.hpp"
+ #include "d3d11_context_state.hpp"
+ #include "d3d11_fence.hpp"
+@@ -7,8 +8,36 @@
+ #include "d3d11_context_impl.cpp"
+ #include "dxmt_context.hpp"
+ #include "dxmt_staging.hpp"
++#include "util_env.hpp"
++#include <chrono>
+ 
+ namespace dxmt {
++/* dxmt-getdata-park-1 (Dec 18 2026): bounded park for event-query GetData
++ * spin loops, from upstream Madeira PR #680 by Muhammad Mugni Hadi
++ * (mugnimaestra). Madeira change: OFF by default (upstream on) and event
++ * queries only (our occlusion query API differs; not ported).
++ * env.MADEIRA_D3D11_GETDATA_PARK = 1 in ONE game's own config turns it on. */
++static bool
++d3d11GetDataParkEnabled() {
++  static const bool enabled = [] {
++    bool on = env::getEnvVar("MADEIRA_D3D11_GETDATA_PARK") == "1";
++    Logger::info(
++        "[d3d11-getdata-park] rev=dxmt-getdata-park-1 " + std::string(on ? "on" : "off") +
++        " (MADEIRA_D3D11_GETDATA_PARK=1 parks event-query GetData spin loops)"
++    );
++    return on;
++  }();
++  return enabled;
++}
++
++static uint64_t
++d3d11SteadyNowNs() {
++  return static_cast<uint64_t>(
++      std::chrono::duration_cast<std::chrono::nanoseconds>(
++          std::chrono::steady_clock::now().time_since_epoch())
++          .count());
++}
++
+ struct ContextInternalState {
+   using device_mutex_t = d3d11_device_mutex;
+   CommandQueue &cmd_queue;
+@@ -163,6 +192,11 @@ public:
+       case D3D11_MAP_READ_WRITE:
+         return E_INVALIDARG;
+       case D3D11_MAP_WRITE_DISCARD: {
++        if (unlikely(DrawCostTraceOn())) {   /* aau-draw-cost-trace */
++          const bool cb = bind_flag & D3D11_BIND_CONSTANT_BUFFER;
++          (cb ? g_draw_cost.cb_map_discard : g_draw_cost.buf_map_discard).fetch_add(1, std::memory_order_relaxed);
++          (cb ? g_draw_cost.cb_map_bytes : g_draw_cost.buf_map_bytes).fetch_add(buffer_length, std::memory_order_relaxed);
++        }
+         if (bind_flag & D3D11_BIND_VERTEX_BUFFER) {
+           state_.InputAssembler.VertexBuffers.set_dirty();
+         }
+@@ -183,6 +217,11 @@ public:
+         break;
+       }
+       case D3D11_MAP_WRITE_NO_OVERWRITE: {
++        if (unlikely(DrawCostTraceOn())) {   /* aau-draw-cost-trace */
++          const bool cb = bind_flag & D3D11_BIND_CONSTANT_BUFFER;
++          (cb ? g_draw_cost.cb_map_nooverwrite : g_draw_cost.buf_map_nooverwrite).fetch_add(1, std::memory_order_relaxed);
++          (cb ? g_draw_cost.cb_map_bytes : g_draw_cost.buf_map_bytes).fetch_add(buffer_length, std::memory_order_relaxed);
++        }
+         pMappedResource->pData = dynamic->immediateMappedMemory();
+         pMappedResource->RowPitch = buffer_length;
+         pMappedResource->DepthPitch = buffer_length;
+@@ -366,6 +405,9 @@ public:
+       UpdateTexture(TextureUpdateCommand(texture, Subresource, nullptr),
+                     dynamic->buffer, row_pitch, depth_pitch);
+     }
++    if (GetDynamicLinearTexture(pResource, &row_pitch, &depth_pitch)) {
++      std::atomic_thread_fence(std::memory_order_release);
++    }
+   }
+ 
+   void
+@@ -424,7 +466,9 @@ public:
+     case D3D11_QUERY_EVENT: {
+       if (ctx_state.has_dirty_op_since_last_event) {
+         auto event_id = cmd_queue.GetNextEventSeqId();
+-        static_cast<MTLD3D11EventQuery *>(pAsync)->Issue(event_id);
++        auto chunk_seq = cmd_queue.CurrentSeqId();   /* dxmt-getdata-park-1 */
++        last_event_chunk_seq_ = chunk_seq;
++        static_cast<MTLD3D11EventQuery *>(pAsync)->Issue(event_id, chunk_seq);
+         InvalidateCurrentPass(true);
+         EmitOP([event_id](ArgumentEncodingContext &enc) mutable {
+           enc.signalEvent(event_id);
+@@ -432,7 +476,8 @@ public:
+         promote_flush = true;
+         ctx_state.has_dirty_op_since_last_event = false;
+       } else {
+-        static_cast<MTLD3D11EventQuery *>(pAsync)->Issue(cmd_queue.GetCurrentEventSeqId());
++        static_cast<MTLD3D11EventQuery *>(pAsync)->Issue(
++            cmd_queue.GetCurrentEventSeqId(), last_event_chunk_seq_);   /* dxmt-getdata-park-1 */
+       }
+       break;
+     }
+@@ -452,7 +497,8 @@ public:
+         EmitST([query = Rc(query)](ArgumentEncodingContext &enc) mutable {
+           enc.endVisibilityResultQuery(std::move(query));
+         });
+-      promote_flush = true;
++      if (!d3d11OcclusionNoFlushEnabled())
++        promote_flush = true;
+       break;
+     }
+     case D3D11_QUERY_PIPELINE_STATISTICS:
+@@ -481,13 +527,17 @@ public:
+       return E_INVALIDARG;
+ 
+     HRESULT hr = S_FALSE;
++    MTLD3D11EventQuery *event_query = nullptr;   /* dxmt-getdata-park-1 */
++    uint64_t query_target_seq = 0;
+ 
+     D3D11_QUERY_DESC desc;
+     ((ID3D11Query *)pAsync)->GetDesc(&desc);
+     switch (desc.Query) {
+     case D3D11_QUERY_EVENT:
+     case D3D11_QUERY_TIMESTAMP_DISJOINT: {
+-      switch (static_cast<MTLD3D11EventQuery *>(pAsync)->CheckEventState(cmd_queue.SignaledEventSeqId())) {
++      event_query = static_cast<MTLD3D11EventQuery *>(pAsync);
++      query_target_seq = event_query->TargetChunkSeqId();
++      switch (event_query->CheckEventState(cmd_queue.SignaledEventSeqId())) {
+       case EventState::Pending:
+         break;
+       case EventState::Stall:
+@@ -504,6 +554,29 @@ public:
+     default:
+       break;
+     }
++
++    /* dxmt-getdata-park-1: after a tight burst of S_FALSE polls, flush if the
++     * target chunk is not committed yet, then park on the CPU fence (bounded). */
++    if (hr == S_FALSE && event_query && d3d11GetDataParkEnabled()) {
++      uint32_t burst = event_query->RecordPendingPoll(d3d11SteadyNowNs());
++      if (burst > kEventPollsBeforePark && query_target_seq != 0) {
++        if (query_target_seq >= cmd_queue.CurrentSeqId()) {
++          cmd_queue.CurrentFrameStatistics().event_stall++;
++          Flush();
++        }
++        GetDataFlags |= D3D11_ASYNC_GETDATA_DONOTFLUSH;
++        bool parked_and_signaled = false;
++        if (cmd_queue.WaitCPUFenceBounded(query_target_seq, kEventPollParkNanos)) {
++          if (event_query->CheckEventState(cmd_queue.SignaledEventSeqId()) == EventState::Signaled) {
++            hr = S_OK;
++            parked_and_signaled = true;
++          }
++        }
++        if (!parked_and_signaled)
++          event_query->NoteParkReturn(d3d11SteadyNowNs());
++      }
++    }
++
+     switch (desc.Query) {
+     case D3D11_QUERY_EVENT: {
+       if (pData)
+@@ -560,7 +633,9 @@ public:
+            ? g_perf.polls_event
+            : g_perf.polls_other)
+           .fetch_add(1, std::memory_order_relaxed);
+-    if (hr == S_FALSE && (GetDataFlags & D3D11_ASYNC_GETDATA_DONOTFLUSH) == 0) {
++    if (hr == S_FALSE && (GetDataFlags & D3D11_ASYNC_GETDATA_DONOTFLUSH) == 0 &&
++        (!d3d11GetDataParkEnabled() || query_target_seq == 0 ||
++         query_target_seq >= cmd_queue.CurrentSeqId())) {   /* dxmt-getdata-park-1 */
+       cmd_queue.CurrentFrameStatistics().event_stall++;
+       Flush();
+     }
+@@ -681,6 +756,7 @@ public:
+   Commit() override {
+     promote_flush = false;
+     D3D11_ASSERT(cmdbuf_state == CommandBufferState::Idle);
++    last_event_chunk_seq_ = ctx_state.cmd_queue.CurrentSeqId();   /* dxmt-getdata-park-1 */
+     ctx_state.cmd_queue.CommitCurrentChunk();
+     ctx_state.has_dirty_op_since_last_event = false;
+   };
+@@ -786,6 +862,7 @@ private:
+   bool ignore_map_flag_no_wait_;
+   uint64_t staging_rename_budget_;
+   uint64_t staging_rename_refusals_ = 0;
++  uint64_t last_event_chunk_seq_ = 0;   /* dxmt-getdata-park-1 */
+   Com<MTLD3D11DeviceContextState, false> state_object_;
+ };
+ 
+diff --git a/src/d3d11/d3d11_context_impl.cpp b/src/d3d11/d3d11_context_impl.cpp
+index 7a02dbe..7ea364e 100644
+--- a/src/d3d11/d3d11_context_impl.cpp
++++ b/src/d3d11/d3d11_context_impl.cpp
+@@ -39,11 +39,13 @@
+ #include "d3d11_query.hpp"
+ #include "dxmt_buffer.hpp"
+ #include "dxmt_context.hpp"
++#include "dxmt_draw_cost.hpp"   /* aau-draw-cost-trace */
+ #include "dxmt_format.hpp"
+ #include "dxmt_ring_bump_allocator.hpp"
+ #include "dxmt_staging.hpp"
+ #include "d3d11_resource.hpp"
+ #include "dxmt_texture.hpp"
++#include "util_env.hpp"
+ #include "util_flags.hpp"
+ #include "util_mullion_fix.hpp"
+ #include "util_math.hpp"
+@@ -667,14 +669,40 @@ inline std::atomic<uint32_t> g_cp_bc_stg_unsupported{0};
+ inline std::atomic<uint32_t> g_cp_bc_stg_decoded{0};   /* ml747 */
+ inline std::atomic<uint32_t> g_cp_bc_stg_fail{0};      /* ml747 */
+ 
++inline bool d3d11OcclusionNoFlushEnabled() {
++  static const bool enabled = [] {
++    /* dxmt-occlusion-no-flush-1 (Dec 18 2026): from upstream Madeira PR #684 by
++     * Muhammad Mugni Hadi (mugnimaestra). Madeira change: OFF by default (upstream
++     * has it on). env.MADEIRA_D3D11_OCCLUSION_NO_FLUSH = 1 in ONE game's own config
++     * turns it on; unset or 0 = promote_flush on End(OCCLUSION) as before. */
++    bool on = env::getEnvVar("MADEIRA_D3D11_OCCLUSION_NO_FLUSH") == "1";
++    Logger::info(
++        "[d3d11-occ-no-flush] rev=dxmt-occlusion-no-flush-1 " + std::string(on ? "on" : "off") +
++        " (MADEIRA_D3D11_OCCLUSION_NO_FLUSH=1 skips promote_flush on End(OCCLUSION))"
++    );
++    return on;
++  }();
++  return enabled;
++}
++
+ inline void BCStreamReport() {
+   static std::atomic<uint32_t> tick{0};
+   if ((tick.fetch_add(1, std::memory_order_relaxed) & 0x3FF) != 0)
+     return;
+-  static const char *const kName[16] = {"?","BC1","BC2","BC3","BC4u","BC5u","?","BC7",
+-                                        "?","?","?","?","?","?","BC4s","BC5s"};
+   uint32_t total = 0;
+   for (int i = 0; i < 16; i++) total += g_bc_stream_ok[i].load(std::memory_order_relaxed);
++  if (total == 0 &&
++      g_bc_stream_fail.load(std::memory_order_relaxed) == 0 &&
++      g_bc_clamp_xlated.load(std::memory_order_relaxed) == 0 &&
++      g_bc_clamp_dropped.load(std::memory_order_relaxed) == 0 &&
++      g_cp_xlated.load(std::memory_order_relaxed) == 0 &&
++      g_cp_dropped.load(std::memory_order_relaxed) == 0 &&
++      g_cp_bc_stg_unsupported.load(std::memory_order_relaxed) == 0 &&
++      g_cp_bc_stg_decoded.load(std::memory_order_relaxed) == 0 &&
++      g_cp_bc_stg_fail.load(std::memory_order_relaxed) == 0)
++    return;
++  static const char *const kName[16] = {"?","BC1","BC2","BC3","BC4u","BC5u","?","BC7",
++                                        "?","?","?","?","?","?","BC4s","BC5s"};
+   ERR("[bc-stream] ml744 decoded total=", total,
+       " BC1=", g_bc_stream_ok[1].load(), " BC2=", g_bc_stream_ok[2].load(),
+       " BC3=", g_bc_stream_ok[3].load(), " BC4u=", g_bc_stream_ok[4].load(),
+@@ -1428,6 +1456,18 @@ public:
+       ID3D11Resource *pDstResource, UINT DstSubresource, const D3D11_BOX *pDstBox, const void *pSrcData,
+       UINT SrcRowPitch, UINT SrcDepthPitch, UINT CopyFlags
+   ) override {
++    if (unlikely(DrawCostTraceOn()) && pDstResource) {   /* aau-draw-cost-trace */
++      D3D11_RESOURCE_DIMENSION dc_dim;
++      pDstResource->GetType(&dc_dim);
++      if (dc_dim == D3D11_RESOURCE_DIMENSION_BUFFER) {
++        D3D11_BUFFER_DESC dc_desc;
++        static_cast<ID3D11Buffer *>(pDstResource)->GetDesc(&dc_desc);
++        const uint64_t dc_bytes = pDstBox ? uint64_t(pDstBox->right - pDstBox->left) : uint64_t(dc_desc.ByteWidth);
++        const bool cb = dc_desc.BindFlags & D3D11_BIND_CONSTANT_BUFFER;
++        (cb ? g_draw_cost.cb_update : g_draw_cost.buf_update).fetch_add(1, std::memory_order_relaxed);
++        (cb ? g_draw_cost.cb_update_bytes : g_draw_cost.buf_update_bytes).fetch_add(dc_bytes, std::memory_order_relaxed);
++      }
++    }
+     BCCensusRecordOp(BCCensusFormatOf(pDstResource), 0);  /* ml653 */
+     BCStreamReport();  /* ml744 */
+     /* Madeira diagnostic (log only, off by default): DXMT_D11_TEX_TRACE=1. First 400 texture
+@@ -1589,7 +1629,7 @@ public:
+       return;
+     static unsigned n;
+     if (++n <= 8 || (n & 0xfff) == 0)
+-      WARN("[idx-align] madeira-bcd #", n, " 16-bit index buffer offset ", offset, " is not a multiple of 4");
++      WARN("[idx-align] madeira-cmp #", n, " 16-bit index buffer offset ", offset, " is not a multiple of 4");
+   }
+ 
+   /* madeira-bcd: realigned 16-bit indices -- reserve argument-buffer room for a
+@@ -1600,7 +1640,7 @@ public:
+     if (enabled < 0) {
+       const char *e = getenv("MADEIRA_IDX_REALIGN");
+       enabled = !(e && e[0] == '0');
+-      WARN("[idx-align] madeira-bcd realign ", enabled ? "on" : "off (MADEIRA_IDX_REALIGN=0)");
++      WARN("[idx-align] madeira-cmp realign ", enabled ? "on" : "off (MADEIRA_IDX_REALIGN=0)");
+     }
+     if (!enabled || type != WMTIndexTypeUInt16 || !(offset & 3) || !count)
+       return 0;
+@@ -3653,7 +3693,7 @@ public:
+           short_mask |= 1u << slot;
+           static unsigned madeira_cb_short_n;
+           if (++madeira_cb_short_n <= 24 || (madeira_cb_short_n & 0xffff) == 0)
+-            WARN("[cb-short] madeira-bcd #", madeira_cb_short_n, " stage=", unsigned(stage), " cb", slot,
++            WARN("[cb-short] madeira-cmp #", madeira_cb_short_n, " stage=", unsigned(stage), " cb", slot,
+                  " declared=", decl[slot], " vec4 bound=", entry.NumConstants, " vec4 shader=",
+                  managed_shader->sha1().string().substr(0, 16), " -> zero-padded copy");
+         }
+@@ -4109,12 +4149,12 @@ public:
+           madeira_vb_total++;
+           if (o & 3) {
+             if (++madeira_vb_odd_off <= 6 || (madeira_vb_odd_off & 0xffff) == 0)
+-              WARN("[vb-align] madeira-bcd slot ", slot, " offset ", o, " (not 4-aligned) stride ", st,
++              WARN("[vb-align] madeira-cmp slot ", slot, " offset ", o, " (not 4-aligned) stride ", st,
+                    " -- #", madeira_vb_odd_off, " of ", madeira_vb_total, " bindings");
+           }
+           if (st & 3) {
+             if (++madeira_vb_odd_stride <= 6 || (madeira_vb_odd_stride & 0xffff) == 0)
+-              WARN("[vb-align] madeira-bcd slot ", slot, " stride ", st, " (not 4-aligned) offset ", o,
++              WARN("[vb-align] madeira-cmp slot ", slot, " stride ", st, " (not 4-aligned) offset ", o,
+                    " -- #", madeira_vb_odd_stride, " of ", madeira_vb_total, " bindings");
+           }
+         }
+diff --git a/src/d3d11/d3d11_query.hpp b/src/d3d11/d3d11_query.hpp
+index 9b7f2c2..31ad04f 100644
+--- a/src/d3d11/d3d11_query.hpp
++++ b/src/d3d11/d3d11_query.hpp
+@@ -3,6 +3,8 @@
+ #include "d3d11_device_child.hpp"
+ #include "dxmt_occlusion_query.hpp"
+ #include "log/log.hpp"
++#include <algorithm>
++#include <cstdint>
+ #include "../d3d10/d3d10_query.hpp"
+ 
+ namespace dxmt {
+@@ -116,10 +118,19 @@ enum class EventState {
+ };
+ 
+ constexpr size_t kEventStallThreshold = 64;
++/* dxmt-getdata-park-1 (upstream Madeira PR #680, mugnimaestra): after this many
++ * S_FALSE polls of one event query, each within kEventPollBurstGapNanos of the
++ * last, GetData parks up to kEventPollParkNanos on the CPU fence. */
++constexpr uint32_t kEventPollsBeforePark = 16;
++constexpr uint64_t kEventPollParkNanos = 250 * 1000;
++constexpr uint64_t kEventPollBurstGapNanos = 250 * 1000;
+ 
+ struct MTLD3D11EventQuery : public ID3D11Query1 {
+-  virtual void Issue(uint64_t current_seq_id) = 0;
++  virtual void Issue(uint64_t current_seq_id, uint64_t chunk_seq_id = 0) = 0;
+   virtual EventState CheckEventState(uint64_t coherent_seq_id) = 0;
++  virtual uint64_t TargetChunkSeqId() const = 0;
++  virtual uint32_t RecordPendingPoll(uint64_t now_ns) = 0;
++  virtual void NoteParkReturn(uint64_t now_ns) = 0;
+ };
+ 
+ template <typename DataType>
+@@ -130,10 +141,13 @@ public:
+ 
+   UINT STDMETHODCALLTYPE GetDataSize() override { return sizeof(DataType); };
+ 
+-  void Issue(uint64_t current_seq_id) override {
++  void Issue(uint64_t current_seq_id, uint64_t chunk_seq_id = 0) override {
+     state = QueryState::Issued;
+     should_be_signaled_at = current_seq_id;
++    target_chunk_seq_id = chunk_seq_id;
+     stall_counter = 0;
++    poll_burst = 0;
++    last_pending_poll_ns = 0;
+   }
+ 
+   EventState CheckEventState(uint64_t coherent_seq_id) override {
+@@ -142,6 +156,8 @@ public:
+     if (should_be_signaled_at <= coherent_seq_id) {
+       state = QueryState::Signaled;
+       stall_counter = 0;
++      poll_burst = 0;
++      last_pending_poll_ns = 0;
+       return EventState::Signaled;
+     }
+     if (stall_counter != ~0u) {
+@@ -154,10 +170,26 @@ public:
+     return EventState::Stall;
+   };
+ 
++  uint64_t TargetChunkSeqId() const override { return target_chunk_seq_id; }
++
++  uint32_t RecordPendingPoll(uint64_t now_ns) override {
++    poll_burst = last_pending_poll_ns && now_ns >= last_pending_poll_ns &&
++                         now_ns - last_pending_poll_ns <= kEventPollBurstGapNanos
++                     ? std::min(poll_burst + 1, kEventPollsBeforePark + 1)
++                     : 1;
++    last_pending_poll_ns = now_ns;
++    return poll_burst;
++  }
++
++  void NoteParkReturn(uint64_t now_ns) override { last_pending_poll_ns = now_ns; }
++
+ private:
+   QueryState state = QueryState::Undefined;
+   uint32_t stall_counter = 0;
+   uint64_t should_be_signaled_at = 0;
++  uint64_t target_chunk_seq_id = 0;
++  uint32_t poll_burst = 0;
++  uint64_t last_pending_poll_ns = 0;
+ };
+ 
+ class MTLD3D11OcclusionQuery : public ID3D11Query1 {
+diff --git a/src/d3d11/d3d11_resource_helper.cpp b/src/d3d11/d3d11_resource_helper.cpp
+index a907ee2..9ac3b2c 100644
+--- a/src/d3d11/d3d11_resource_helper.cpp
++++ b/src/d3d11/d3d11_resource_helper.cpp
+@@ -360,7 +360,7 @@ CreateMTLTextureDescriptorInternal(
+       if (metal_format.PixelFormat == WMTPixelFormatR32Uint ||
+           metal_format.PixelFormat == WMTPixelFormatR32Sint ||
+           (metal_format.PixelFormat == WMTPixelFormatRG32Uint &&
+-           pDevice->GetMTLDevice().supportsFamily(WMTGPUFamilyApple8))) {
++           RG32AtomicSupported(pDevice->GetMTLDevice()))) {   /* dxmt-rg32-atomic-apple9 */
+         metal_usage |= WMTTextureUsageShaderAtomic;
+       }
+     }
+diff --git a/src/d3d11/d3d11_swapchain.cpp b/src/d3d11/d3d11_swapchain.cpp
+index e4e0d92..4a5138e 100644
+--- a/src/d3d11/d3d11_swapchain.cpp
++++ b/src/d3d11/d3d11_swapchain.cpp
+@@ -1033,7 +1033,7 @@ public:
+         Logger::info(std::format(
+             "[FRAME_STATS] #{} cmdbufs={} commit_avg={:.2f}ms sync_cnt={} sync_avg={:.2f}ms "
+             "event_stall_max={} latency_avg={:.2f}ms enc_prep={:.2f}ms enc_flush={:.2f}ms "
+-            "drawable_block={:.2f}ms renderpass={}+{} clear={}+{}",
++            "drawable_block={:.2f}ms renderpass={}+{} clear={}+{} argbuf-split={} argbuf-merged={} compute={}+{}",
+             madeira_stats_frame, frame.command_buffer_count,
+             average.commit_interval.count() / 1000000.0,
+             frame.sync_count,
+@@ -1044,7 +1044,12 @@ public:
+             average.encode_flush_interval.count() / 1000000.0,
+             average.drawable_blocking_interval.count() / 1000000.0,
+             frame.render_pass_count - frame.render_pass_optimized, frame.render_pass_optimized,
+-            frame.clear_pass_count - frame.clear_pass_optimized, frame.clear_pass_optimized));
++            frame.clear_pass_count - frame.clear_pass_optimized, frame.clear_pass_optimized,
++            frame.render_pass_argbuf_split, frame.render_pass_argbuf_merged,
++            /* pass-merge-compute-1: compute encoders left separate + merged away */
++            frame.compute_pass_count >= frame.compute_pass_merged
++                ? frame.compute_pass_count - frame.compute_pass_merged : 0u,
++            frame.compute_pass_merged));
+       }
+     }
+     {
+diff --git a/src/d3d11/d3d11_texture_linear.cpp b/src/d3d11/d3d11_texture_linear.cpp
+index 0db8f48..57f13ff 100644
+--- a/src/d3d11/d3d11_texture_linear.cpp
++++ b/src/d3d11/d3d11_texture_linear.cpp
+@@ -6,6 +6,8 @@
+ #include "dxmt_staging.hpp"
+ #include "dxmt_texture.hpp"
+ #include "d3d11_resource.hpp"
++#include <algorithm>
++#include "util_env.hpp"
+ 
+ namespace dxmt {
+ 
+@@ -65,7 +67,11 @@ TDynamicLinearTexture(
+           memcpy(
+               ptr_add(allocation->mappedMemory, row * bytes_per_row_),
+               ptr_add(pInitialData->pSysMem, row * pInitialData->SysMemPitch),
+-              pInitialData->SysMemPitch);
++              /* dxmt-linear-pitch-clamp-1 (upstream Madeira PR #680, mugnimaestra):
++               * env.MADEIRA_DXMT_LINEAR_PITCH_CLAMP = 1 copies at most one row. */
++              env::getEnvVar("MADEIRA_DXMT_LINEAR_PITCH_CLAMP") == "1"
++                  ? std::min<size_t>(pInitialData->SysMemPitch, bytes_per_row_)
++                  : (size_t)pInitialData->SysMemPitch);
+         }
+       } else {
+         memcpy(allocation->mappedMemory, pInitialData->pSysMem, bytes_per_image);
+diff --git a/src/d3d9/d3d9_device.cpp b/src/d3d9/d3d9_device.cpp
+index 720f7de..125d001 100644
+--- a/src/d3d9/d3d9_device.cpp
++++ b/src/d3d9/d3d9_device.cpp
+@@ -11249,7 +11249,7 @@ bool
+ MTLD3D9Device::drainForDynamicRename() {
+   static const bool enabled = [] {
+     const bool value = env::getEnvVar("DXMT_D9_RENAME_WAIT") != "0";
+-    Logger::warn(str::format("[d9-rename-wait] madeira-bcd enabled=", value, " (DXMT_D9_RENAME_WAIT=0 keeps the stale draw)"));
++    Logger::warn(str::format("[d9-rename-wait] madeira-cmp enabled=", value, " (DXMT_D9_RENAME_WAIT=0 keeps the stale draw)"));
+     return value;
+   }();
+   if (!enabled)
+@@ -11284,7 +11284,7 @@ MTLD3D9Device::drainForDynamicRename() {
+   m_renameDrainUs += (uint64_t)std::chrono::duration_cast<std::chrono::microseconds>(
+       std::chrono::steady_clock::now() - start).count();
+   if (++m_renameDrains <= 4 || !(m_renameDrains % 256))
+-    Logger::warn(str::format("[d9-rename-wait] madeira-bcd drains=", m_renameDrains, " avg-us=", m_renameDrainUs / m_renameDrains,
++    Logger::warn(str::format("[d9-rename-wait] madeira-cmp drains=", m_renameDrains, " avg-us=", m_renameDrainUs / m_renameDrains,
+                              " in-place=", m_renameInPlace));
+   return true;
+ }
+@@ -11292,7 +11292,7 @@ MTLD3D9Device::drainForDynamicRename() {
+ void
+ MTLD3D9Device::noteRenameInPlace() {
+   if (++m_renameInPlace <= 4 || !(m_renameInPlace % 256))
+-    Logger::warn(str::format("[d9-rename-wait] madeira-bcd in-place=", m_renameInPlace,
++    Logger::warn(str::format("[d9-rename-wait] madeira-cmp in-place=", m_renameInPlace,
+                              " (nothing left to recycle; the store went into the GPU-idle current generation)"));
+ }
+ 
+diff --git a/src/d3d9/d3d9_interface.cpp b/src/d3d9/d3d9_interface.cpp
+index 52c183f..7a2f21f 100644
+--- a/src/d3d9/d3d9_interface.cpp
++++ b/src/d3d9/d3d9_interface.cpp
+@@ -154,6 +154,33 @@ static const struct {
+ // Whether a fullscreen present may name this extent. The refresh rate is matched
+ // only when the app pins a nonzero FullScreen_RefreshRateInHz, and only against a
+ // real mode: a scaled extent carries no refresh rate of its own.
++//
++// MADEIRA (d3d9-desktop-mode, opt-in MADEIRA_D3D9_DESKTOP_MODE=1): the virtual
++// monitor's CURRENT extent (the iOS resolution knob, e.g. 1408x648) is not in
++// the enumerated list, so a game that asks for "the desktop resolution"
++// fullscreen had every Reset refused (D3DERR_INVALIDCALL). Native Windows
++// always accepts the current mode. Read once per process.
++static bool
++isDesktopModeExtent(UINT adapter, UINT width, UINT height, UINT refreshRate) {
++  static const bool enabled = env::getEnvVar("MADEIRA_D3D9_DESKTOP_MODE") == "1";
++  if (!enabled)
++    return false;
++  HMONITOR mon = wsi::enumMonitors(adapter);
++  wsi::WsiMode cur{};
++  if (!mon || !wsi::getCurrentDisplayMode(mon, &cur))
++    return false;
++  if (cur.width != width || cur.height != height)
++    return false;
++  if (refreshRate != 0 && refreshRateHzOr60(cur) != refreshRate)
++    return false;
++  static std::atomic<bool> logged{false};
++  if (!logged.exchange(true))
++    Logger::info(str::format(
++        "[d3d9-modes] fullscreen ", width, "x", height,
++        " accepted as the desktop mode (MADEIRA_D3D9_DESKTOP_MODE=1)"));
++  return true;
++}
++
+ static bool
+ isPresentableFullscreenExtent(UINT adapter, UINT width, UINT height, UINT refreshRate) {
+   for (const auto &m : adapterModes(adapter)) {
+@@ -163,6 +190,8 @@ isPresentableFullscreenExtent(UINT adapter, UINT width, UINT height, UINT refres
+       continue;
+     return true;
+   }
++  if (isDesktopModeExtent(adapter, width, height, refreshRate))
++    return true;
+   return std::any_of(std::begin(kPresentableExtents), std::end(kPresentableExtents), [&](const auto &e) {
+     return e.width == width && e.height == height;
+   });
+@@ -794,6 +823,18 @@ namespace {
+ // (wined3d utils.c); apps fall back to D24X8 / D16. D32F_LOCKABLE stays: it
+ // is the only float depth format, used as a plain depth buffer (the unlikely
+ // lock path is the separate lockable-depth feature).
++// d3d9-support-df-formats: read once from DXMT_CONFIG.
++bool
++supportDFFormats() {
++  static const bool on = [] {
++    bool v = Config::getInstance().getOption<bool>("d3d9.supportDFFormats", true);
++    if (!v)
++      Logger::info("[d3d9-support-df-formats] DF24 / DF16 are not advertised (d3d9.supportDFFormats = False)");
++    return v;
++  }();
++  return on;
++}
++
+ bool
+ isDSFormat(D3DFORMAT f) {
+   switch (f) {
+@@ -813,9 +854,15 @@ isDSFormat(D3DFORMAT f) {
+   // with no wined3d support at all (they come from d9vk / DXVK), so this set
+   // advertises INTZ on the wined3d precedent and DF16 / DF24 on the d9vk one.
+   case D3DFMT_INTZ:
++    return true;
++  // d3d9-support-df-formats: d3d9.supportDFFormats = False hides the two ATI
++  // FOURCCs, the option DXVK has under the same name (its d3d9_options.cpp;
++  // DXVK also hides them whenever the adapter reports NVIDIA, d3d9_adapter.cpp).
++  // A title that picks its shadow path from these probes then takes the
++  // hardware-PCF (D24X8 / D24S8 texture) path. Default True = no change.
+   case D3DFMT_DF24:
+   case D3DFMT_DF16:
+-    return true;
++    return supportDFFormats();
+   default:
+     return false;
+   }
+diff --git a/src/dxgi/dxgi_adapter.cpp b/src/dxgi/dxgi_adapter.cpp
+index 534013f..fb35f05 100644
+--- a/src/dxgi/dxgi_adapter.cpp
++++ b/src/dxgi/dxgi_adapter.cpp
+@@ -437,6 +437,27 @@ public:
+     pVideoMemoryInfo->Budget = device_.recommendedMaxWorkingSetSize();
+     pVideoMemoryInfo->CurrentUsage = device_.currentAllocatedSize();
+     madeira_budget_queried(pVideoMemoryInfo->Budget, pVideoMemoryInfo->CurrentUsage);
++    {
++      /* dxgi-vmi-trace-1 (RE Requiem, Dec 14): what the game is told. Pure
++       * logging, off by default: env.MADEIRA_DXGI_VMI_TRACE = 1 in the game's
++       * own config. First 16 calls, then every 256th. caller = return address
++       * (map with the "Load module X: base" lines). */
++      static const bool vmi_on = [] {
++        char v[8] = {};
++        DWORD n = GetEnvironmentVariableA("MADEIRA_DXGI_VMI_TRACE", v, sizeof(v));
++        return n > 0 && n < sizeof(v) && v[0] != '0';
++      }();
++      static std::atomic<unsigned> vmi_calls{0};
++      if (vmi_on) {
++        unsigned c = vmi_calls.fetch_add(1) + 1;
++        if (c <= 16 || (c % 256) == 0)
++          Logger::info(str::format("[dxgi-vmi] #", c, " group ", uint32_t(MemorySegmentGroup),
++                                   ": Budget ", pVideoMemoryInfo->Budget >> 20,
++                                   " MB, CurrentUsage ", pVideoMemoryInfo->CurrentUsage >> 20,
++                                   " MB, reservation ", mem_reserved_[uint32_t(MemorySegmentGroup)] >> 20,
++                                   " MB, caller ", (void *)__builtin_return_address(0)));
++      }
++    }
+     pVideoMemoryInfo->AvailableForReservation = 0;
+     pVideoMemoryInfo->CurrentReservation =
+         mem_reserved_[uint32_t(MemorySegmentGroup)];
+diff --git a/src/dxmt/dxmt_buffer.cpp b/src/dxmt/dxmt_buffer.cpp
+index db85299..43759bf 100644
+--- a/src/dxmt/dxmt_buffer.cpp
++++ b/src/dxmt/dxmt_buffer.cpp
+@@ -173,7 +173,7 @@ Buffer::prepareAllocationViews(BufferAllocation *allocation) {
+        ( allocation->flags().test(BufferAllocationFlag::GpuManaged) ||  allocation->flags().test(BufferAllocationFlag::GpuPrivate))) {
+       usage |= WMTTextureUsageShaderWrite;
+       if (format == WMTPixelFormatR32Uint || format == WMTPixelFormatR32Sint ||
+-          (format == WMTPixelFormatRG32Uint && device_.supportsFamily(WMTGPUFamilyApple8))) {
++          (format == WMTPixelFormatRG32Uint && RG32AtomicSupported(device_)) /* dxmt-rg32-atomic-apple9 */) {
+         usage |= WMTTextureUsageShaderAtomic;
+       }
+     }
+diff --git a/src/dxmt/dxmt_command_queue.cpp b/src/dxmt/dxmt_command_queue.cpp
+index 44e9f66..44cd88e 100644
+--- a/src/dxmt/dxmt_command_queue.cpp
++++ b/src/dxmt/dxmt_command_queue.cpp
+@@ -26,6 +26,7 @@
+ #include <atomic>
+ #include <chrono>
+ #include <cstdio>
++#include <cstdlib>
+ 
+ #define ASYNC_ENCODING 1
+ 
+@@ -65,6 +66,22 @@ CommandQueue::CommandQueue(WMT::Device device) :
+   };
+   event = device.newSharedEvent();
+ 
++  /* MADEIRA dxmt-max-frame-latency (from Alloy by Flake, patches/dxmt-main/0001, GPL-3.0; credit FlakeIdea/alloy;
++   * same idea as DXVK's dxgi.maxFrameLatency): how many frames the CPU may queue ahead of the GPU. Fewer = less
++   * input delay and fewer frames' worth of buffers in flight. env.MADEIRA_DXMT_MAX_FRAME_LATENCY = 1..16;
++   * unset or 0 = the game's own value (3 unless it calls SetMaximumFrameLatency), as before. */
++  {
++    std::string lat = env::getEnvVar("MADEIRA_DXMT_MAX_FRAME_LATENCY");
++    if (!lat.empty()) {
++      int forced = atoi(lat.c_str());
++      if (forced > 0) {
++        forced_latency_ = (uint32_t)std::min(forced, 16);
++        max_latency_ = forced_latency_;
++        fprintf(stderr, "[dxmt-max-frame-latency] forced to %u\n", forced_latency_);
++      }
++    }
++  }
++
+   std::string env = env::getEnvVar("DXMT_CAPTURE_FRAME");
+ 
+   if (!env.empty()) {
+diff --git a/src/dxmt/dxmt_command_queue.hpp b/src/dxmt/dxmt_command_queue.hpp
+index 903ca43..9f5e89b 100644
+--- a/src/dxmt/dxmt_command_queue.hpp
++++ b/src/dxmt/dxmt_command_queue.hpp
+@@ -351,7 +351,12 @@ public:
+ 
+   uint32_t GetMaxLatency() { return max_latency_; }
+ 
+-  void SetMaxLatency(uint32_t value) { max_latency_ = value; };
++  /* MADEIRA dxmt-max-frame-latency: env.MADEIRA_DXMT_MAX_FRAME_LATENCY = N (1-16) replaces what the game asks for. */
++  uint32_t forced_latency_ = 0;
++  void SetMaxLatency(uint32_t value) {
++    if (!forced_latency_)
++      max_latency_ = value;
++  };
+ 
+   // Highest frame seq whose present chunk has retired, signaled on the frame
+   // latency fence. d3d9's D3DPRESENT_DONOTWAIT probe peeks this to decide
+diff --git a/src/dxmt/dxmt_context.cpp b/src/dxmt/dxmt_context.cpp
+index b1150ed..0470065 100644
+--- a/src/dxmt/dxmt_context.cpp
++++ b/src/dxmt/dxmt_context.cpp
+@@ -34,9 +34,711 @@
+ #include "util_madeira_switch.hpp"
+ #include <algorithm>
+ #include <atomic>
++#include <chrono>    /* aau-draw-cost-trace */
++#include <cstdio>    /* aau-draw-cost-trace */
++#include "dxmt_draw_cost.hpp"   /* aau-draw-cost-trace */
++#include <mutex>           /* aau-compute-pass-trace */
++#include <string>          /* aau-compute-pass-trace */
++#include <unordered_map>   /* aau-compute-pass-trace */
++#include <vector>          /* aau-compute-pass-trace */
+ 
+ namespace dxmt {
+ 
++/* fix: aau-draw-cost-trace (trace, log only; off unless MADEIRA_DRAW_COST_TRACE=1).
++ * See dxmt_draw_cost.hpp. Everything below runs on the encode thread only:
++ * the frame census is taken from the encoder lists flushCommands is about to
++ * hand to Metal (after DXMT's own encoder merging), so it counts exactly what
++ * Metal is asked to do. One pair of [draw-cost] lines per 64 frames. */
++namespace {
++
++enum DcK : unsigned {
++  DcRender, DcRenderEmpty, DcCompute, DcBlit, DcClear, DcResolve, DcOtherEnc, DcFlush,
++  DcDraw, DcDrawIndexed, DcDrawIndirect, DcDrawMesh, DcDrawGS, DcDrawTS,
++  DcPSO, DcDSSO, DcRaster, DcBufBind, DcBufOffset, DcTexBind, DcSampler, DcSetBytes, DcUseRes,
++  DcBarrier, DcFenceWait, DcFenceUpdate, DcViewScissor, DcBlendStencil, DcOtherCmd,
++  DcCDispatch, DcCPSO, DcCBuf, DcCTex, DcCBarrier, DcCUseRes, DcBlitCmd,
++  DcArgbufBytes, DcCBTable, DcSRVTable,
++  DcCount
++};
++
++struct DcPass {
++  uint32_t draws, pso, binds, use_res, barriers;
++  uint32_t width, height;
++  uint8_t rts, color_load, color_store;
++  bool depth;
++};
++
++constexpr unsigned kDcTop = 5;
++constexpr uint64_t kDcWindow = 64;
++
++struct DcFrame {
++  uint64_t v[DcCount] = {};
++  DcPass top[kDcTop] = {};
++  unsigned ntop = 0;
++};
++
++struct DcState {
++  uint64_t frame = ~0ull;
++  DcFrame cur;
++  DcFrame sum;
++  DcFrame worst;
++  uint64_t frames = 0;
++  double prepare_ms = 0, flush_ms = 0;
++  uint64_t cmdbufs = 0, syncs = 0, merged = 0;
++  std::chrono::steady_clock::time_point window_start{};
++};
++
++DcState g_dc;
++
++void
++DcAddPass(DcFrame &f, const DcPass &p) {
++  unsigned at = f.ntop;
++  while (at > 0 && f.top[at - 1].draws < p.draws)
++    at--;
++  if (at >= kDcTop)
++    return;
++  unsigned last = f.ntop < kDcTop ? f.ntop : kDcTop - 1;
++  for (unsigned i = last; i > at; i--)
++    f.top[i] = f.top[i - 1];
++  f.top[at] = p;
++  if (f.ntop < kDcTop)
++    f.ntop++;
++}
++
++void
++DcCountRender(DcFrame &f, RenderEncoderData *data) {
++  DcPass p = {};
++  for (auto *c = (wmtcmd_base *)data->cmd_head.next.get(); c; c = (wmtcmd_base *)c->next.get()) {
++    switch ((WMTRenderCommandType)c->type) {
++    case WMTRenderCommandNop:
++      break;
++    case WMTRenderCommandDraw:
++      f.v[DcDraw]++, p.draws++;
++      break;
++    case WMTRenderCommandDrawIndexed:
++      f.v[DcDraw]++, f.v[DcDrawIndexed]++, p.draws++;
++      break;
++    case WMTRenderCommandDrawIndirect:
++    case WMTRenderCommandDrawIndexedIndirect:
++      f.v[DcDraw]++, f.v[DcDrawIndirect]++, p.draws++;
++      break;
++    case WMTRenderCommandDrawMeshThreadgroups:
++    case WMTRenderCommandDrawMeshThreadgroupsIndirect:
++      f.v[DcDraw]++, f.v[DcDrawMesh]++, p.draws++;
++      break;
++    case WMTRenderCommandDXMTGeometryDraw:
++    case WMTRenderCommandDXMTGeometryDrawIndexed:
++    case WMTRenderCommandDXMTGeometryDrawIndirect:
++    case WMTRenderCommandDXMTGeometryDrawIndexedIndirect:
++      f.v[DcDraw]++, f.v[DcDrawGS]++, p.draws++;
++      break;
++    case WMTRenderCommandDXMTTessellationMeshDraw:
++    case WMTRenderCommandDXMTTessellationMeshDrawIndexed:
++    case WMTRenderCommandDXMTTessellationMeshDrawIndirect:
++    case WMTRenderCommandDXMTTessellationMeshDrawIndexedIndirect:
++      f.v[DcDraw]++, f.v[DcDrawTS]++, p.draws++;
++      break;
++    case WMTRenderCommandSetPSO:
++      f.v[DcPSO]++, p.pso++;
++      break;
++    case WMTRenderCommandSetDSSO:
++    case WMTRenderCommandSetDepthStencilState:
++      f.v[DcDSSO]++;
++      break;
++    case WMTRenderCommandSetRasterizerState:
++      f.v[DcRaster]++;
++      break;
++    case WMTRenderCommandSetVertexBuffer:
++    case WMTRenderCommandSetFragmentBuffer:
++    case WMTRenderCommandSetMeshBuffer:
++    case WMTRenderCommandSetObjectBuffer:
++      f.v[DcBufBind]++, p.binds++;
++      break;
++    case WMTRenderCommandSetVertexBufferOffset:
++    case WMTRenderCommandSetFragmentBufferOffset:
++    case WMTRenderCommandSetMeshBufferOffset:
++    case WMTRenderCommandSetObjectBufferOffset:
++      f.v[DcBufOffset]++, p.binds++;
++      break;
++    case WMTRenderCommandSetFragmentTexture:
++    case WMTRenderCommandSetVertexTexture:
++      f.v[DcTexBind]++, p.binds++;
++      break;
++    case WMTRenderCommandSetFragmentSamplerState:
++    case WMTRenderCommandSetVertexSamplerState:
++      f.v[DcSampler]++;
++      break;
++    case WMTRenderCommandSetFragmentBytes:
++      f.v[DcSetBytes]++;
++      break;
++    case WMTRenderCommandUseResource:
++      f.v[DcUseRes]++, p.use_res++;
++      break;
++    case WMTRenderCommandMemoryBarrier:
++      f.v[DcBarrier]++, p.barriers++;
++      break;
++    case WMTRenderCommandWaitForFence:
++      f.v[DcFenceWait]++;
++      break;
++    case WMTRenderCommandUpdateFence:
++      f.v[DcFenceUpdate]++;
++      break;
++    case WMTRenderCommandSetViewports:
++    case WMTRenderCommandSetScissorRects:
++    case WMTRenderCommandSetViewport:
++    case WMTRenderCommandSetScissorRect:
++      f.v[DcViewScissor]++;
++      break;
++    case WMTRenderCommandSetBlendFactorAndStencilRef:
++    case WMTRenderCommandSetBlendFactor:
++    case WMTRenderCommandSetStencilRef:
++      f.v[DcBlendStencil]++;
++      break;
++    default:
++      f.v[DcOtherCmd]++;
++      break;
++    }
++  }
++  f.v[DcRender]++;
++  if (!p.draws)
++    f.v[DcRenderEmpty]++;
++  p.width = data->render_target_width;
++  p.height = data->render_target_height;
++  p.rts = data->render_target_count;
++  p.depth = data->depth.attachment ? true : false;
++  p.color_load = data->colors[0].attachment ? (uint8_t)data->colors[0].load_action : 0xff;
++  p.color_store = data->colors[0].attachment ? (uint8_t)data->colors[0].store_action : 0xff;
++  DcAddPass(f, p);
++}
++
++void
++DcCountCompute(DcFrame &f, ComputeEncoderData *data) {
++  f.v[DcCompute]++;
++  for (auto *c = (wmtcmd_base *)data->cmd_head.next.get(); c; c = (wmtcmd_base *)c->next.get()) {
++    switch ((WMTComputeCommandType)c->type) {
++    case WMTComputeCommandDispatch:
++    case WMTComputeCommandDispatchIndirect:
++    case WMTComputeCommandDispatchThreads:
++      f.v[DcCDispatch]++;
++      break;
++    case WMTComputeCommandSetPSO:
++      f.v[DcCPSO]++;
++      break;
++    case WMTComputeCommandSetBuffer:
++    case WMTComputeCommandSetBufferOffset:
++    case WMTComputeCommandSetBytes:
++      f.v[DcCBuf]++;
++      break;
++    case WMTComputeCommandSetTexture:
++      f.v[DcCTex]++;
++      break;
++    case WMTComputeCommandMemoryBarrier:
++      f.v[DcCBarrier]++;
++      break;
++    case WMTComputeCommandUseResource:
++      f.v[DcCUseRes]++;
++      break;
++    default:
++      break;
++    }
++  }
++}
++
++void
++DcCountBlit(DcFrame &f, BlitEncoderData *data) {
++  f.v[DcBlit]++;
++  for (auto *c = (wmtcmd_base *)data->cmd_head.next.get(); c; c = (wmtcmd_base *)c->next.get())
++    if (c->type != WMTBlitCommandNop)
++      f.v[DcBlitCmd]++;
++}
++
++void
++DcCountEncoder(DcFrame &f, EncoderData *e) {
++  switch (e->type) {
++  case EncoderType::Null:
++    break;
++  case EncoderType::Render:
++    DcCountRender(f, static_cast<RenderEncoderData *>(e));
++    break;
++  case EncoderType::Compute:
++    DcCountCompute(f, static_cast<ComputeEncoderData *>(e));
++    break;
++  case EncoderType::Blit:
++    DcCountBlit(f, static_cast<BlitEncoderData *>(e));
++    break;
++  case EncoderType::Clear:
++    f.v[DcClear]++;
++    break;
++  case EncoderType::Resolve:
++    f.v[DcResolve]++;
++    break;
++  default:
++    f.v[DcOtherEnc]++;
++    break;
++  }
++}
++
++/* MADEIRA (draw-cost-split-1): Wine keeps each thread's debug line in a 1020
++ * byte buffer and raises STATUS_BUFFER_OVERFLOW (0x80000005) when one line is
++ * longer (dlls/ntdll/thread.c append_output). The first [draw-cost] summary
++ * line is about 1,070 bytes, so on 203 it killed A.A.U. at its first window:
++ * `0174:err:thread:append_output debug buffer overflow:` then
++ * `[exc] ml811 code=80000005 ... tid=0174` (Dec 13 logs, both runs).
++ * Print in pieces of at most 700 bytes, cut at a '|' or ';' where possible;
++ * every piece after the first starts with "[draw-cost] ...". */
++static void
++DcEmit(const char *text) {
++  const size_t kMax = 700;
++  const size_t len = strlen(text);
++  size_t pos = 0;
++  bool first = true;
++  while (pos < len) {
++    size_t n = std::min(kMax, len - pos);
++    if (pos + n < len) {
++      size_t cut = n;
++      while (cut > kMax / 2 && text[pos + cut] != '|' && text[pos + cut] != ';')
++        cut--;
++      if (cut > kMax / 2)
++        n = cut + 1;
++    }
++    std::string piece = first ? std::string() : std::string("[draw-cost] ...");
++    piece.append(text + pos, n);
++    ERR(piece);
++    pos += n;
++    first = false;
++  }
++}
++
++void
++DcPrint(DcState &s) {
++  const double n = double(s.frames);
++  const uint64_t *v = s.sum.v;
++  auto pf = [&](unsigned k) { return double(v[k]) / n; };
++  const double draws = double(v[DcDraw]);
++  auto pd = [&](unsigned k) { return draws > 0 ? double(v[k]) / draws : 0.0; };
++  const double wall_ms =
++      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - s.window_start).count();
++  const double real_passes = double(v[DcRender] - v[DcRenderEmpty]);
++  char line[2048];
++  snprintf(
++      line, sizeof(line),
++      "[draw-cost] rev=draw-cost-1 %.0f frames in %.0f ms (%.1f fps) | passes/frame: render %.1f (no draws %.1f), "
++      "compute %.1f, blit %.1f, clear %.1f, resolve %.1f, other %.1f; flushes %.1f | draws/frame %.0f (indexed %.0f, "
++      "indirect %.0f, mesh %.0f, GS %.0f, tess %.0f; worst frame %llu), draws per drawing pass %.1f | Metal cmds/frame: "
++      "PSO %.0f, depth-stencil %.0f, raster %.0f, buffer binds %.0f, buffer offset binds %.0f, texture binds %.0f, "
++      "samplers %.0f, setBytes %.0f, useResource %.0f, barriers %.1f, fence wait %.1f update %.1f, viewport+scissor %.0f, "
++      "blend/stencil ref %.0f, other %.0f | per draw: PSO %.2f, binds %.2f, useResource %.2f, barriers %.3f | "
++      "compute/frame: dispatch %.1f, PSO %.1f, buffers %.1f, textures %.1f, barriers %.1f, useResource %.1f | "
++      "blit cmds/frame %.1f | argument buffers %.0f KB/frame, CB tables encoded %.0f/frame, SRV tables encoded %.0f/frame | "
++      "game uploads/frame: CB Map discard %.0f, no-overwrite %.0f, %.0f KB; other dynamic Map discard %.0f, "
++      "no-overwrite %.0f, %.0f KB; UpdateSubresource CB %.0f (%.0f KB), other buffers %.0f (%.0f KB) | "
++      "encode thread ms/frame: prepare %.2f, flush %.2f; cmdbufs/frame %.2f, syncs/frame %.2f, passes merged/frame %.1f",
++      n, wall_ms, wall_ms > 0 ? n * 1000.0 / wall_ms : 0.0, pf(DcRender), pf(DcRenderEmpty), pf(DcCompute), pf(DcBlit),
++      pf(DcClear), pf(DcResolve), pf(DcOtherEnc), pf(DcFlush), pf(DcDraw), pf(DcDrawIndexed), pf(DcDrawIndirect),
++      pf(DcDrawMesh), pf(DcDrawGS), pf(DcDrawTS), (unsigned long long)s.worst.v[DcDraw],
++      real_passes > 0 ? draws / real_passes : 0.0, pf(DcPSO), pf(DcDSSO), pf(DcRaster), pf(DcBufBind), pf(DcBufOffset),
++      pf(DcTexBind), pf(DcSampler), pf(DcSetBytes), pf(DcUseRes), pf(DcBarrier), pf(DcFenceWait), pf(DcFenceUpdate),
++      pf(DcViewScissor), pf(DcBlendStencil), pf(DcOtherCmd), pd(DcPSO),
++      pd(DcBufBind) + pd(DcBufOffset) + pd(DcTexBind), pd(DcUseRes), pd(DcBarrier), pf(DcCDispatch), pf(DcCPSO),
++      pf(DcCBuf), pf(DcCTex), pf(DcCBarrier), pf(DcCUseRes), pf(DcBlitCmd), pf(DcArgbufBytes) / 1024.0, pf(DcCBTable),
++      pf(DcSRVTable), double(g_draw_cost.cb_map_discard.exchange(0)) / n,
++      double(g_draw_cost.cb_map_nooverwrite.exchange(0)) / n, double(g_draw_cost.cb_map_bytes.exchange(0)) / n / 1024.0,
++      double(g_draw_cost.buf_map_discard.exchange(0)) / n, double(g_draw_cost.buf_map_nooverwrite.exchange(0)) / n,
++      double(g_draw_cost.buf_map_bytes.exchange(0)) / n / 1024.0, double(g_draw_cost.cb_update.exchange(0)) / n,
++      double(g_draw_cost.cb_update_bytes.exchange(0)) / n / 1024.0, double(g_draw_cost.buf_update.exchange(0)) / n,
++      double(g_draw_cost.buf_update_bytes.exchange(0)) / n / 1024.0, s.prepare_ms / n, s.flush_ms / n,
++      double(s.cmdbufs) / n, double(s.syncs) / n, double(s.merged) / n
++  );
++  DcEmit(line);
++
++  /* The busiest render passes of the frame with the most draws in this window.
++   * load/store are Metal's: load 0 dontcare 1 load 2 clear, store 0 dontcare
++   * 1 store (2+ resolve variants); 255 = no colour target 0. */
++  int at = snprintf(
++      line, sizeof(line), "[draw-cost] top passes of the worst frame (%llu draws, %llu render passes):",
++      (unsigned long long)s.worst.v[DcDraw], (unsigned long long)s.worst.v[DcRender]
++  );
++  for (unsigned i = 0; i < s.worst.ntop && at > 0 && at < (int)sizeof(line); i++) {
++    const DcPass &p = s.worst.top[i];
++    at += snprintf(
++        line + at, sizeof(line) - at, " %u) %u draws, %u PSO, %u binds, %u useResource, %u barriers, %ux%u, %u RT%s, c0 load %u store %u;",
++        i + 1, p.draws, p.pso, p.binds, p.use_res, p.barriers, p.width, p.height, (unsigned)p.rts,
++        p.depth ? " +depth" : "", (unsigned)p.color_load, (unsigned)p.color_store
++    );
++  }
++  DcEmit(line);
++}
++
++void
++DcEndFrame(DcState &s, CommandQueue &queue) {
++  if (s.frame == ~0ull)
++    return;
++  const FrameStatistics &st = queue.statistics.at(s.frame);
++  s.prepare_ms += std::chrono::duration<double, std::milli>(st.encode_prepare_interval).count();
++  s.flush_ms += std::chrono::duration<double, std::milli>(st.encode_flush_interval).count();
++  s.cmdbufs += st.command_buffer_count;
++  s.syncs += st.sync_count;
++  s.merged += st.render_pass_optimized + st.clear_pass_optimized + st.resolve_pass_optimized;
++  for (unsigned k = 0; k < DcCount; k++)
++    s.sum.v[k] += s.cur.v[k];
++  if (!s.frames || s.cur.v[DcDraw] > s.worst.v[DcDraw])
++    s.worst = s.cur;
++  s.frames++;
++  s.cur = DcFrame{};
++  if (s.frames >= kDcWindow) {
++    DcPrint(s);
++    s.sum = DcFrame{};
++    s.worst = DcFrame{};
++    s.frames = 0;
++    s.prepare_ms = s.flush_ms = 0;
++    s.cmdbufs = s.syncs = s.merged = 0;
++    s.window_start = std::chrono::steady_clock::now();
++  }
++}
++
++DcFrame &
++DcCur(uint64_t frame_id, CommandQueue &queue) {
++  if (frame_id != g_dc.frame) {
++    if (g_dc.frame == ~0ull) {
++      g_dc.window_start = std::chrono::steady_clock::now();
++      ERR("[draw-cost] rev=draw-cost-1 on (MADEIRA_DRAW_COST_TRACE=1): two [draw-cost] lines per ", kDcWindow,
++          " frames; env.MADEIRA_DRAW_COST_TRACE = 0 turns it off");
++    }
++    DcEndFrame(g_dc, queue);
++    g_dc.frame = frame_id;
++  }
++  return g_dc.cur;
++}
++
++} // namespace
++
++/* fix: aau-compute-pass-trace (rev=compute-pass-trace-1; trace, log only, off
++ * unless MADEIRA_COMPUTE_PASS_TRACE=1; credit camhawk).
++ *
++ * Evidence (205 iPhone log, A.A.U. Black Site, Unity 2022.3 HDRP on D3D11):
++ * 15 fps, GPU 51.6 ms/frame; GPU ~796 ms/s = compute 456 + vertex 161 +
++ * fragment 179 (pass-time-1). About 930 compute passes/s of 0.14-0.6 ms each,
++ * the top one 1643/s x 0.355 ms, ~60 compute encoders a frame. DXMT never
++ * merges two compute encoders: flushCommands' optimizer only moves Clear and
++ * Render encoders, and every compute encoder is its own Metal encoder
++ * (concurrent dispatch) with its own fence wait/update.
++ *
++ * This counts, from the encoder list flushCommands is about to hand to Metal
++ * (after DXMT's own merging), for every compute encoder: its dispatches (per
++ * dispatch: pipeline handle, grid, threads per group, kind), the encoder
++ * right before and after it, and for each compute encoder that directly
++ * follows another compute encoder (a merge candidate) what would stop a merge
++ * (MadeiraComputeMergeBlocker below, the same test pass-merge-compute uses).
++ * About every 3 s it prints four [compute-pass] lines, each under 360
++ * characters (Wine kills the process on a debug line over 1020 bytes). It
++ * changes no GPU work. Off: one cached-bool branch per flush. */
++namespace {
++
++enum CptKind : unsigned { CptNone, CptCompute, CptRender, CptClear, CptBlit, CptResolve, CptPresent, CptOther, CptKinds };
++const char *const kCptKindName[CptKinds] = {"none",    "compute", "render",  "clear",
++                                            "blit",    "resolve", "present", "other"};
++
++CptKind
++CptKindOf(const EncoderData *e) {
++  if (!e)
++    return CptNone;
++  switch (e->type) {
++  case EncoderType::Compute:
++    return CptCompute;
++  case EncoderType::Render:
++    return CptRender;
++  case EncoderType::Clear:
++    return CptClear;
++  case EncoderType::Blit:
++    return CptBlit;
++  case EncoderType::Resolve:
++    return CptResolve;
++  case EncoderType::Present:
++    return CptPresent;
++  default:
++    return CptOther;
++  }
++}
++
++/* Why two adjacent compute encoders (c0 then c1, nothing but merged-away
++ * encoders between them) can not be one Metal compute encoder. CptOk = they
++ * can: c1's commands go after a memory barrier and a re-bind of c1's argument
++ * buffer, c1's fence waits move to the start and its fence update to the end. */
++enum CptBlock : unsigned { CptOk, CptFence2Way, CptFenceCmd, CptIndirect, CptNoPSO, CptI386, CptBlockCount };
++
++CptBlock
++MadeiraComputeMergeBlocker(ComputeEncoderData *c0, ComputeEncoderData *c1) {
++#if defined(__i386__)
++  /* 32-bit commands can carry argument buffer GPU addresses (madeira-bcd). */
++  (void)c0;
++  (void)c1;
++  return CptI386;
++#else
++  /* Fence slots are recycled (256 of them): c0 waiting on a slot c1 updates
++   * can not be expressed by one encoder. */
++  if (c0->fence_wait.intersectedWith(c1->fence_update))
++    return CptFence2Way;
++  bool pso = false;
++  for (auto *c = (wmtcmd_base *)c1->cmd_head.next.get(); c; c = (wmtcmd_base *)c->next.get()) {
++    switch ((WMTComputeCommandType)c->type) {
++    case WMTComputeCommandSetPSO:
++      pso = true;
++      break;
++    case WMTComputeCommandDispatch:
++    case WMTComputeCommandDispatchThreads:
++      /* winemetal keeps threads-per-group from the last SetPSO of the same
++       * command list; c1 must set its own before its first dispatch. */
++      if (!pso)
++        return CptNoPSO;
++      break;
++    case WMTComputeCommandDispatchIndirect:
++    case WMTComputeCommandExecuteCommandsInBuffer:
++      /* arguments may come from c0's writes; not sure a barrier covers it */
++      return CptIndirect;
++    case WMTComputeCommandWaitForFence:
++    case WMTComputeCommandUpdateFence:
++      return CptFenceCmd;
++    default:
++      break;
++    }
++  }
++  return CptOk;
++#endif
++}
++
++/* fix: aau-compute-pass-merge (rev=pass-merge-compute-1), see
++ * madeiraMergeAdjacentCompute. Off unless MADEIRA_PASS_MERGE_COMPUTE=1 (any
++ * value but 0); never in the 32-bit (i386) build. */
++bool
++MadeiraPassMergeComputeOn() {
++#if defined(__i386__)
++  return false;
++#else
++  static const bool on = [] {
++    const std::string value = env::getEnvVar("MADEIRA_PASS_MERGE_COMPUTE");
++    const bool enabled = !value.empty() && value != "0";
++    if (enabled)
++      Logger::info("[pass-merge] rev=pass-merge-compute-1 on (MADEIRA_PASS_MERGE_COMPUTE=0 or unset turns it off)");
++    return enabled;
++  }();
++  return on;
++#endif
++}
++
++struct CptShape {
++  uint64_t gx, gy, gz;
++  uint64_t tx, ty, tz;
++  char kind; /* g = threadgroups, t = threads, i = indirect */
++  uint64_t n;
++};
++
++constexpr unsigned kCptShapes = 4;
++constexpr size_t kCptMaxPipes = 4096;
++constexpr double kCptWindowSec = 3.0;
++
++struct CptPipe {
++  uint64_t n = 0;
++  CptShape shapes[kCptShapes] = {};
++  unsigned nshapes = 0;
++};
++
++struct CptState {
++  bool started = false;
++  std::chrono::steady_clock::time_point window_start{};
++  uint64_t flushes = 0, encoders = 0, empty = 0, max_per_enc = 0;
++  uint64_t disp_groups = 0, disp_threads = 0, disp_indirect = 0;
++  uint64_t pairs = 0, pipes_dropped = 0;
++  uint64_t block[CptBlockCount] = {};
++  uint64_t before[CptKinds] = {}, after[CptKinds] = {};
++  std::unordered_map<uint64_t, CptPipe> pipes;
++};
++
++CptState g_cpt;
++std::mutex g_cpt_mutex;
++
++bool
++MadeiraComputePassTraceOn() {
++  static const bool on = [] {
++    const std::string value = env::getEnvVar("MADEIRA_COMPUTE_PASS_TRACE");
++    const bool enabled = !value.empty() && value != "0";
++    if (enabled)
++      Logger::info(
++          "[compute-pass] rev=compute-pass-trace-1 on (MADEIRA_COMPUTE_PASS_TRACE=0 or unset turns it off); "
++          "4 lines every ~3 s; every DXMT compute encoder is a concurrent-dispatch Metal encoder"
++      );
++    return enabled;
++  }();
++  return on;
++}
++
++void
++CptLog(const char *line) {
++  Logger::info(std::string(line));
++}
++
++void
++CptAddShape(uint64_t pso, char kind, const WMTSize &grid, uint64_t tx, uint64_t ty, uint64_t tz) {
++  auto it = g_cpt.pipes.find(pso);
++  if (it == g_cpt.pipes.end()) {
++    if (g_cpt.pipes.size() >= kCptMaxPipes) {
++      g_cpt.pipes_dropped++;
++      return;
++    }
++    it = g_cpt.pipes.emplace(pso, CptPipe{}).first;
++  }
++  CptPipe &p = it->second;
++  p.n++;
++  for (unsigned i = 0; i < p.nshapes; i++) {
++    CptShape &s = p.shapes[i];
++    if (s.kind == kind && s.gx == grid.width && s.gy == grid.height && s.gz == grid.depth && s.tx == tx &&
++        s.ty == ty && s.tz == tz) {
++      s.n++;
++      return;
++    }
++  }
++  if (p.nshapes < kCptShapes)
++    p.shapes[p.nshapes++] = CptShape{grid.width, grid.height, grid.depth, tx, ty, tz, kind, 1};
++}
++
++void
++CptCountDispatches(ComputeEncoderData *data) {
++  uint64_t pso = 0, tx = 0, ty = 0, tz = 0, n = 0;
++  for (auto *c = (wmtcmd_base *)data->cmd_head.next.get(); c; c = (wmtcmd_base *)c->next.get()) {
++    switch ((WMTComputeCommandType)c->type) {
++    case WMTComputeCommandSetPSO: {
++      auto *body = (wmtcmd_compute_setpso *)c;
++      pso = (uint64_t)body->pso;
++      tx = body->threadgroup_size.width;
++      ty = body->threadgroup_size.height;
++      tz = body->threadgroup_size.depth;
++      break;
++    }
++    case WMTComputeCommandDispatch:
++      n++, g_cpt.disp_groups++;
++      CptAddShape(pso, 'g', ((wmtcmd_compute_dispatch *)c)->size, tx, ty, tz);
++      break;
++    case WMTComputeCommandDispatchThreads:
++      n++, g_cpt.disp_threads++;
++      CptAddShape(pso, 't', ((wmtcmd_compute_dispatch *)c)->size, tx, ty, tz);
++      break;
++    case WMTComputeCommandDispatchIndirect:
++      n++, g_cpt.disp_indirect++;
++      CptAddShape(pso, 'i', WMTSize{0, 0, 0}, tx, ty, tz);
++      break;
++    default:
++      break;
++    }
++  }
++  if (!n)
++    g_cpt.empty++;
++  if (n > g_cpt.max_per_enc)
++    g_cpt.max_per_enc = n;
++}
++
++void
++CptPrint(double sec) {
++  char line[360];
++  auto rate = [&](uint64_t v) { return double(v) / sec; };
++  const uint64_t disp = g_cpt.disp_groups + g_cpt.disp_threads + g_cpt.disp_indirect;
++  snprintf(
++      line, sizeof(line),
++      "[compute-pass] %.1fs enc/s=%.1f disp/s=%.1f (grp %.1f thr %.1f ind %.1f) empty-enc/s=%.1f disp/enc=%.2f "
++      "max=%llu flush/s=%.1f cc-pairs/s=%.1f: ok=%.1f fence2way=%.1f fence-cmd=%.1f indirect=%.1f no-pso=%.1f "
++      "i386=%.1f",
++      sec, rate(g_cpt.encoders), rate(disp), rate(g_cpt.disp_groups), rate(g_cpt.disp_threads),
++      rate(g_cpt.disp_indirect), rate(g_cpt.empty), g_cpt.encoders ? double(disp) / double(g_cpt.encoders) : 0.0,
++      (unsigned long long)g_cpt.max_per_enc, rate(g_cpt.flushes), rate(g_cpt.pairs), rate(g_cpt.block[CptOk]),
++      rate(g_cpt.block[CptFence2Way]), rate(g_cpt.block[CptFenceCmd]), rate(g_cpt.block[CptIndirect]),
++      rate(g_cpt.block[CptNoPSO]), rate(g_cpt.block[CptI386])
++  );
++  CptLog(line);
++
++  int at = snprintf(line, sizeof(line), "[compute-pass] before/s");
++  for (unsigned k = 0; k < CptKinds && at > 0 && at < (int)sizeof(line); k++)
++    at += snprintf(line + at, sizeof(line) - at, " %s=%.1f", kCptKindName[k], rate(g_cpt.before[k]));
++  if (at > 0 && at < (int)sizeof(line))
++    at += snprintf(line + at, sizeof(line) - at, " | after/s");
++  for (unsigned k = 0; k < CptKinds && at > 0 && at < (int)sizeof(line); k++)
++    at += snprintf(line + at, sizeof(line) - at, " %s=%.1f", kCptKindName[k], rate(g_cpt.after[k]));
++  CptLog(line);
++
++  /* Top 8 pipelines by dispatches/s, in two lines of four, each with its most
++   * common grid and threads per group and that shape's share of its dispatches. */
++  std::vector<std::pair<uint64_t, const CptPipe *>> top;
++  top.reserve(g_cpt.pipes.size());
++  for (auto &entry : g_cpt.pipes)
++    top.emplace_back(entry.first, &entry.second);
++  const size_t ntop = std::min<size_t>(8, top.size());
++  std::partial_sort(top.begin(), top.begin() + ntop, top.end(), [](auto &a, auto &b) {
++    return a.second->n > b.second->n;
++  });
++  for (size_t half = 0; half < ntop; half += 4) {
++    at = snprintf(
++        line, sizeof(line), "[compute-pass] top%zu-%zu of %zu pipes%s:", half + 1, std::min(ntop, half + 4),
++        g_cpt.pipes.size(), g_cpt.pipes_dropped ? " (+dropped)" : ""
++    );
++    for (size_t i = half; i < std::min(ntop, half + 4) && at > 0 && at < (int)sizeof(line); i++) {
++      const CptPipe &p = *top[i].second;
++      const CptShape *best = nullptr;
++      for (unsigned s = 0; s < p.nshapes; s++)
++        if (!best || p.shapes[s].n > best->n)
++          best = &p.shapes[s];
++      if (!best)
++        continue;
++      at += snprintf(
++          line + at, sizeof(line) - at, " #%zu pso=%llx %.1f/s %llux%llux%llu%c tpg %llux%llux%llu %.0f%%;", i + 1,
++          (unsigned long long)top[i].first, rate(p.n), (unsigned long long)best->gx, (unsigned long long)best->gy,
++          (unsigned long long)best->gz, best->kind, (unsigned long long)best->tx, (unsigned long long)best->ty,
++          (unsigned long long)best->tz, p.n ? 100.0 * double(best->n) / double(p.n) : 0.0
++      );
++    }
++    CptLog(line);
++  }
++}
++
++/* Called from flushCommands (encode thread) with the final encoder list. */
++void
++CptCensus(EncoderData **encoders, unsigned count) {
++  std::lock_guard<std::mutex> lock(g_cpt_mutex);
++  const auto now = std::chrono::steady_clock::now();
++  if (!g_cpt.started) {
++    g_cpt.started = true;
++    g_cpt.window_start = now;
++  }
++  g_cpt.flushes++;
++  EncoderData *prev = nullptr;
++  for (unsigned k = 0; k < count; k++) {
++    EncoderData *e = encoders[k];
++    if (e->type == EncoderType::Null)
++      continue;
++    if (prev && prev->type == EncoderType::Compute)
++      g_cpt.after[CptKindOf(e)]++;
++    if (e->type == EncoderType::Compute) {
++      auto c = static_cast<ComputeEncoderData *>(e);
++      g_cpt.encoders++;
++      g_cpt.before[CptKindOf(prev)]++;
++      if (prev && prev->type == EncoderType::Compute) {
++        g_cpt.pairs++;
++        g_cpt.block[MadeiraComputeMergeBlocker(static_cast<ComputeEncoderData *>(prev), c)]++;
++      }
++      CptCountDispatches(c);
++    }
++    prev = e;
++  }
++  if (prev && prev->type == EncoderType::Compute)
++    g_cpt.after[CptNone]++;
++
++  const double sec = std::chrono::duration<double>(now - g_cpt.window_start).count();
++  if (sec >= kCptWindowSec) {
++    CptPrint(sec);
++    g_cpt = CptState{};
++    g_cpt.started = true;
++    g_cpt.window_start = now;
++  }
++}
++
++} // namespace
++
+ ArgumentEncodingContext::ArgumentEncodingContext(CommandQueue &queue, WMT::Device device, InternalCommandLibrary &lib) :
+     device_(device),
+     queue_(queue),
+@@ -266,6 +968,8 @@ ArgumentEncodingContext::encodeConstantBuffers(const MTL_SHADER_REFLECTION *refl
+ #else
+ ArgumentEncodingContext::encodeConstantBuffers(const MTL_SHADER_REFLECTION *reflection, const MTL_SM50_SHADER_ARGUMENT * constant_buffers, uint64_t offset) {
+ #endif
++  if (unlikely(DrawCostTraceOn()))   /* aau-draw-cost-trace */
++    DcCur(frame_id_, queue_).v[DcCBTable]++;
+   uint64_t *encoded_buffer = getMappedArgumentBuffer<uint64_t, stage == PipelineStage::Compute>(offset);
+ 
+   for (unsigned i = 0; i < reflection->NumConstantBuffers; i++) {
+@@ -295,9 +999,9 @@ ArgumentEncodingContext::encodeConstantBuffers(const MTL_SHADER_REFLECTION *refl
+         static unsigned madeira_cb_copied, madeira_cb_nomap;
+         if (!src) {
+           if (++madeira_cb_nomap <= 4 || (madeira_cb_nomap & 0xffff) == 0)
+-            WARN("[cb-short] madeira-bcd encode: no CPU mapping, copy skipped (#", madeira_cb_nomap, ")");
++            WARN("[cb-short] madeira-cmp encode: no CPU mapping, copy skipped (#", madeira_cb_nomap, ")");
+         } else if (++madeira_cb_copied <= 4 || (madeira_cb_copied & 0xfffff) == 0) {
+-          WARN("[cb-short] madeira-bcd encode: zero-padded copy bound (#", madeira_cb_copied, ", ", pad_bytes, " bytes)");
++          WARN("[cb-short] madeira-cmp encode: zero-padded copy bound (#", madeira_cb_copied, ", ", pad_bytes, " bytes)");
+         }
+         if (src) {
+           char *dst = getMappedArgumentBuffer<char, stage == PipelineStage::Compute>(pad_off);
+@@ -388,6 +1092,8 @@ void
+ ArgumentEncodingContext::encodeShaderResources(
+     const MTL_SHADER_REFLECTION *reflection, const MTL_SM50_SHADER_ARGUMENT *arguments, uint64_t offset
+ ) {
++  if (unlikely(DrawCostTraceOn()))   /* aau-draw-cost-trace */
++    DcCur(frame_id_, queue_).v[DcSRVTable]++;
+   auto BindingCount = reflection->NumArguments;
+   uint64_t *encoded_buffer = getMappedArgumentBuffer<uint64_t, stage == PipelineStage::Compute>(offset);
+ 
+@@ -870,6 +1576,8 @@ ArgumentEncodingContext::startRenderPass(
+   encoder_current = encoder_info;
+ 
+   currentFrameStatistics().render_pass_count++;
++  if (unlikely(DrawCostTraceOn()))   /* aau-draw-cost-trace */
++    DcCur(frame_id_, queue_).v[DcArgbufBytes] += encoder_argbuf_size;
+ 
+   vro_state_.beginEncoder();
+ 
+@@ -899,6 +1607,8 @@ ArgumentEncodingContext::startComputePass(uint64_t encoder_argbuf_size) {
+   encoder_current = encoder_info;
+ 
+   currentFrameStatistics().compute_pass_count++;
++  if (unlikely(DrawCostTraceOn()))   /* aau-draw-cost-trace */
++    DcCur(frame_id_, queue_).v[DcArgbufBytes] += encoder_argbuf_size;
+ 
+   return encoder_info;
+ }
+@@ -1134,6 +1844,21 @@ ArgumentEncodingContext::flushCommands(WMT::CommandBuffer cmdbuf, uint64_t seqId
+     }
+   }
+ 
++  /* pass-merge-compute-1: after the render/clear optimizer, so the list is in
++   * its final order; off unless MADEIRA_PASS_MERGE_COMPUTE=1. */
++  if (encoder_count > 1 && MadeiraPassMergeComputeOn())
++    madeiraMergeAdjacentCompute(encoders, encoder_count);
++
++  if (unlikely(DrawCostTraceOn())) {   /* aau-draw-cost-trace: census after encoder merging */
++    DcFrame &f = DcCur(frame_id_, queue_);
++    f.v[DcFlush]++;
++    for (unsigned k = 0; k < encoder_count; k++)
++      DcCountEncoder(f, encoders[k]);
++  }
++
++  if (unlikely(MadeiraComputePassTraceOn()))   /* aau-compute-pass-trace: after all merging */
++    CptCensus(encoders, encoder_count);
++
+   QueryReadbacks readbacks{};
+ 
+   if (auto count = vro_state_.reset()) {
+@@ -1909,6 +2634,27 @@ ArgumentEncodingContext::checkEncoderRelation(EncoderData *former, EncoderData *
+       r1->stencil.store_action = r0->stencil.store_action;
+ 
+       if ((void *)r0->cmd_tail != &r0->cmd_head) {
++        /* MADEIRA (pass-merge-argbuf-1): only reached with different
++         * argument buffers when MADEIRA_PASS_MERGE_ARGBUF=1 (see
++         * madeiraPassMergeArgbufAllowed). r0's commands were recorded against
++         * r0's argument buffer and the merged encoder binds r1's at its start,
++         * so r0's commands get r0's buffer bound in front of them (once: a
++         * pass that already starts with its own binding keeps it), and r1's
++         * buffer is bound again where r1's commands begin. */
++        if (r0->allocated_argbuf != r1->allocated_argbuf) {
++          if (!r0->madeira_argbuf_inline) {
++            auto [head, tail] = madeiraArgbufBindChain(r0->allocated_argbuf);
++            tail->next.set(r0->cmd_head.next.get());
++            r0->cmd_head.next.set(head);
++          }
++          auto [head, tail] = madeiraArgbufBindChain(r1->allocated_argbuf);
++          r0->cmd_tail->next.set(head);
++          r0->cmd_tail = tail;
++          r1->madeira_argbuf_inline = true;
++          currentFrameStatistics().render_pass_argbuf_merged++;
++        } else if (r0->madeira_argbuf_inline) {
++          r1->madeira_argbuf_inline = true;
++        }
+         r0->cmd_tail->next.set(r1->cmd_head.next.get());
+         r1->cmd_head.next.set(r0->cmd_head.next.get());
+         r0->cmd_head.next.set(nullptr);
+@@ -1981,6 +2727,179 @@ ArgumentEncodingContext::hasDataDependency(EncoderData *latter, EncoderData *for
+          latter->fence_update.intersectedWith(former->fence_wait);
+ }
+ 
++/* MADEIRA (pass-merge-argbuf-1): merge two render passes that draw to the same
++ * attachments but were given different argument buffers. Upstream refuses
++ * that merge, so each such pair costs Metal an extra render pass: every
++ * attachment is stored at the end of the first and loaded again at the start
++ * of the second. A.A.U. Black Site's [FRAME_STATS] show 76-82 render passes a
++ * frame and 0 merged ("renderpass=81+0", logs/golden-202-2026-12-12/
++ * A.A.U-Black-Site.exe-2026-12-12_17-33-26.txt); how many of them are such
++ * pairs is what FRAME_STATS' argbuf-split= now shows.
++ *
++ * Off by default; MADEIRA_PASS_MERGE_ARGBUF=1 turns it on (any value but 0).
++ * Never in the 32-bit (i386) build, whose commands can carry the argument
++ * buffer's GPU address, and never for passes that use geometry,
++ * tessellation or emulated stream output (they bind the argument buffer to
++ * more stages and slots than the re-bind below covers). */
++bool
++ArgumentEncodingContext::madeiraPassMergeArgbufAllowed(RenderEncoderData *r0, RenderEncoderData *r1) {
++#if defined(__i386__)
++  (void)r0;
++  (void)r1;
++  return false;
++#else
++  static const bool enabled = [] {
++    const std::string value = env::getEnvVar("MADEIRA_PASS_MERGE_ARGBUF");
++    const bool on = !value.empty() && value != "0";
++    if (on)
++      Logger::info("[pass-merge] rev=pass-merge-argbuf-1 on (MADEIRA_PASS_MERGE_ARGBUF=0 or unset turns it off)");
++    return on;
++  }();
++  if (!enabled)
++    return false;
++  if (r0->use_geometry || r0->use_tessellation || r0->use_emulated_so)
++    return false;
++  if (r1->use_geometry || r1->use_tessellation || r1->use_emulated_so)
++    return false;
++  if (!r0->allocated_argbuf || !r1->allocated_argbuf)
++    return false;
++  return true;
++#endif
++}
++
++/* The same five bindings the Render case of the encode step makes at the start
++ * of a pass without geometry/tessellation/stream output, as commands. */
++std::pair<wmtcmd_base *, wmtcmd_base *>
++ArgumentEncodingContext::madeiraArgbufBindChain(WMT::Buffer &buffer) {
++  static const struct {
++    WMTRenderCommandType type;
++    uint8_t index;
++  } kBinds[] = {
++      {WMTRenderCommandSetVertexBuffer, SM50_BINDING_INDEX_VERTEX_BUFFER},
++      {WMTRenderCommandSetVertexBuffer, SM50_BINDING_INDEX_CONSTANT_BUFFER},
++      {WMTRenderCommandSetVertexBuffer, SM50_BINDING_INDEX_ARGUMENT_TABLE},
++      {WMTRenderCommandSetFragmentBuffer, SM50_BINDING_INDEX_CONSTANT_BUFFER},
++      {WMTRenderCommandSetFragmentBuffer, SM50_BINDING_INDEX_ARGUMENT_TABLE},
++  };
++  wmtcmd_base *head = nullptr;
++  wmtcmd_base *tail = nullptr;
++  for (auto &bind : kBinds) {
++    auto cmd = (wmtcmd_render_setbuffer *)allocate_cpu_heap(sizeof(wmtcmd_render_setbuffer), 16);
++    std::memset((void *)cmd, 0, sizeof(wmtcmd_render_setbuffer));
++    cmd->type = bind.type;
++    cmd->next.set(nullptr);
++    cmd->buffer = buffer.handle;
++    cmd->offset = 0;
++    cmd->index = bind.index;
++    if (tail)
++      tail->next.set(cmd);
++    else
++      head = (wmtcmd_base *)cmd;
++    tail = (wmtcmd_base *)cmd;
++  }
++  return {head, tail};
++}
++
++/* fix: aau-compute-pass-merge (rev=pass-merge-compute-1; off unless
++ * MADEIRA_PASS_MERGE_COMPUTE=1; credit camhawk).
++ *
++ * Evidence (205 iPhone log, A.A.U. Black Site, Unity 2022.3 HDRP on D3D11):
++ * 15 fps, GPU 51.6 ms/frame, of which compute ~456 ms/s in ~930 compute
++ * passes/s (0.14-0.6 ms each; the top one 1643/s x 0.355 ms), ~60 compute
++ * encoders a frame. Upstream DXMT never merges two compute encoders
++ * (flushCommands' optimizer only moves Clear and Render encoders), so every
++ * D3D11 compute pass that a ClearUnorderedAccessView*, a query or an
++ * interrupted pass split off is its own Metal compute encoder, each with its
++ * own start-up cost and fence wait/update.
++ *
++ * This merges each compute encoder into the compute encoder directly before
++ * it (nothing but merged-away Null encoders between them, after the
++ * render/clear optimizer has run, so the order is final). c0 stays, c1 is
++ * merged into it and becomes Null:
++ *  - a memory barrier (buffers | textures) goes between c0's and c1's
++ *    commands. Every DXMT compute encoder is concurrent-dispatch, so without
++ *    it c1's dispatches could overlap c0's; the barrier keeps the ordering the
++ *    encoder boundary and fence gave (correctness first, always inserted);
++ *  - c1's argument buffer is bound again (constant buffer and argument table
++ *    slots, offset 0) where c1's commands begin: the same two bindings the
++ *    Compute case of the encode step makes at the start of an encoder, which
++ *    c1's commands were recorded against;
++ *  - c1's commands (with their useResource calls, so residency is the union)
++ *    follow;
++ *  - c1's fence waits move to the merged encoder's start, minus the fences c0
++ *    updates (that dependency is now the barrier); c1's fence update moves to
++ *    the merged end with c0's.
++ * Not merged (MadeiraComputeMergeBlocker, the same test the compute-pass
++ * trace reports): c0 waits on a fence slot c1 updates; c1 has inline fence
++ * commands; c1 has an indirect dispatch or executes an indirect command
++ * buffer; c1 dispatches before setting its own pipeline; i386. Events,
++ * timestamp queries, presents, blits, clears and render passes are their own
++ * encoders and end a run. pass-time-1 (MADEIRA_PASS_TIME_TRACE) samples per
++ * Metal encoder in winemetal, so a merged encoder just gets one sample pair.
++ * FRAME_STATS shows compute=N+M (N left separate, M merged away). */
++void
++ArgumentEncodingContext::madeiraMergeAdjacentCompute(EncoderData **encoders, unsigned count) {
++#if defined(__i386__)
++  (void)encoders;
++  (void)count;
++#else
++  ComputeEncoderData *c0 = nullptr;
++  for (unsigned k = 0; k < count; k++) {
++    EncoderData *e = encoders[k];
++    if (e->type == EncoderType::Null)
++      continue;
++    if (e->type != EncoderType::Compute) {
++      c0 = nullptr;
++      continue;
++    }
++    auto c1 = static_cast<ComputeEncoderData *>(e);
++    if (!c0 || MadeiraComputeMergeBlocker(c0, c1) != CptOk) {
++      c0 = c1;
++      continue;
++    }
++
++    auto barrier =
++        (wmtcmd_compute_memory_barrier *)allocate_cpu_heap(sizeof(wmtcmd_compute_memory_barrier), 16);
++    std::memset((void *)barrier, 0, sizeof(wmtcmd_compute_memory_barrier));
++    barrier->type = WMTComputeCommandMemoryBarrier;
++    barrier->next.set(nullptr);
++    barrier->scope = (WMTBarrierScope)(WMTBarrierScopeBuffers | WMTBarrierScopeTextures);
++    c0->cmd_tail->next.set(barrier);
++    c0->cmd_tail = (wmtcmd_base *)barrier;
++
++    const uint8_t kRebind[] = {SM50_BINDING_INDEX_CONSTANT_BUFFER, SM50_BINDING_INDEX_ARGUMENT_TABLE};
++    for (uint8_t index : kRebind) {
++      auto bind = (wmtcmd_compute_setbuffer *)allocate_cpu_heap(sizeof(wmtcmd_compute_setbuffer), 16);
++      std::memset((void *)bind, 0, sizeof(wmtcmd_compute_setbuffer));
++      bind->type = WMTComputeCommandSetBuffer;
++      bind->next.set(nullptr);
++      bind->buffer = c1->allocated_argbuf.handle;
++      bind->offset = 0;
++      bind->index = index;
++      c0->cmd_tail->next.set(bind);
++      c0->cmd_tail = (wmtcmd_base *)bind;
++    }
++
++    if ((void *)c1->cmd_tail != &c1->cmd_head) {
++      c0->cmd_tail->next.set(c1->cmd_head.next.get());
++      c0->cmd_tail = c1->cmd_tail;
++    }
++
++    FenceSet c1_wait = c1->fence_wait;
++    c1_wait.subtract(c0->fence_update);
++    c0->fence_wait.merge(c1_wait);
++    c0->fence_update.merge(c1->fence_update);
++
++    currentFrameStatistics().compute_pass_merged++;
++    c1->cmd_head.next.set(nullptr);
++    c1->cmd_tail = (wmtcmd_base *)&c1->cmd_head;
++    c1->~ComputeEncoderData();
++    c1->next = nullptr;
++    c1->type = EncoderType::Null;
++  }
++#endif
++}
++
+ bool
+ ArgumentEncodingContext::isEncoderSignatureMatched(RenderEncoderData *r0, RenderEncoderData *r1) {
+   // FIXME: it can be different?
+@@ -1996,9 +2915,11 @@ ArgumentEncodingContext::isEncoderSignatureMatched(RenderEncoderData *r0, Render
+   In case two encoder has different argument buffer
+   It can be further optimized by inserting extra setBuffer() calls
+   but let's just simplify it, as it's a rather rare case.
++  MADEIRA (pass-merge-argbuf-1): this check moved to the end of the function,
++  so the pairs that match in every other way can be counted (FRAME_STATS
++  argbuf-split=) and, with MADEIRA_PASS_MERGE_ARGBUF=1, merged by re-binding
++  the argument buffer inside the merged pass (see checkEncoderRelation).
+   */
+-  if (r0->allocated_argbuf != r1->allocated_argbuf)
+-    return false;
+   if (r0->dsv_planar_flags & 1) {
+     if (r0->depth.attachment != r1->depth.attachment)
+       return false;
+@@ -2039,6 +2960,12 @@ ArgumentEncodingContext::isEncoderSignatureMatched(RenderEncoderData *r0, Render
+     if (a1.load_action != WMTLoadActionLoad)
+       return false;
+   }
++  if (r0->allocated_argbuf != r1->allocated_argbuf) {
++    /* MADEIRA (pass-merge-argbuf-1): everything else matches; only the
++     * argument buffers differ. Upstream gives up here. */
++    currentFrameStatistics().render_pass_argbuf_split++;
++    return madeiraPassMergeArgbufAllowed(r0, r1);
++  }
+   return true;
+ }
+ 
+diff --git a/src/dxmt/dxmt_context.hpp b/src/dxmt/dxmt_context.hpp
+index f8b1a0d..102e2a1 100644
+--- a/src/dxmt/dxmt_context.hpp
++++ b/src/dxmt/dxmt_context.hpp
+@@ -220,6 +220,7 @@ struct RenderEncoderData : EncoderData {
+   bool use_visibility_result = 0;
+   bool use_tessellation = 0;
+   bool use_geometry = 0;
++  bool madeira_argbuf_inline = 0; /* pass-merge-argbuf-1: the command list starts by binding its own argument buffer */
+   bool use_emulated_so = 0;
+   TileBarrierPSOKey tile_barrier_pso_key = {};
+   WMT::RenderPipelineState last_pso = {};
+@@ -567,12 +568,12 @@ public:
+     if (!src || off + bytes > alloc->length()) {
+       unsigned n = !src ? ++nomap : ++oob;
+       if (n <= 4 || (n & 0xffff) == 0)
+-        WARN("[idx-align] madeira-bcd encode: realign skipped (", !src ? "no CPU mapping" : "range past the buffer",
++        WARN("[idx-align] madeira-cmp encode: realign skipped (", !src ? "no CPU mapping" : "range past the buffer",
+              ", #", n, ")");
+       return false;
+     }
+     if (++copied <= 4 || (copied & 0xfffff) == 0)
+-      WARN("[idx-align] madeira-bcd encode: realigned (#", copied, ", ", bytes, " bytes)");
++      WARN("[idx-align] madeira-cmp encode: realigned (#", copied, ", ", bytes, " bytes)");
+     memcpy(getMappedArgumentBuffer<char>(pad_off), src + off, bytes);
+     buf = getFinalArgumentBuffer();
+     off = getFinalArgumentBufferOffset(pad_off);
+@@ -1016,6 +1017,9 @@ private:
+   DXMT_ENCODER_LIST_OP checkEncoderRelation(EncoderData* former, EncoderData* latter);
+   bool hasDataDependency(EncoderData* from, EncoderData* to);
+   bool isEncoderSignatureMatched(RenderEncoderData* former, RenderEncoderData* latter);
++  bool madeiraPassMergeArgbufAllowed(RenderEncoderData *former, RenderEncoderData *latter); /* pass-merge-argbuf-1 */
++  std::pair<wmtcmd_base *, wmtcmd_base *> madeiraArgbufBindChain(WMT::Buffer &buffer); /* pass-merge-argbuf-1 */
++  void madeiraMergeAdjacentCompute(EncoderData **encoders, unsigned count); /* pass-merge-compute-1 */
+   RenderEncoderColorAttachmentData *isClearColorSignatureMatched(ClearEncoderData* former, RenderEncoderData* latter);
+   RenderEncoderDepthAttachmentData *isClearDepthSignatureMatched(ClearEncoderData* former, RenderEncoderData* latter);
+   RenderEncoderStencilAttachmentData *isClearStencilSignatureMatched(ClearEncoderData* former, RenderEncoderData* latter);
+diff --git a/src/dxmt/dxmt_dynamic.cpp b/src/dxmt/dxmt_dynamic.cpp
+index a8e0e1d..1908a1c 100644
+--- a/src/dxmt/dxmt_dynamic.cpp
++++ b/src/dxmt/dxmt_dynamic.cpp
+@@ -48,6 +48,38 @@ dynKeepFor(uint64_t length) {
+   return (uint32_t)std::max<uint64_t>(k, 64);
+ }
+ 
++/* MADEIRA (dyn-keep-mb): env.MADEIRA_DXMT_DYN_KEEP_MB = <MiB>, default unset/0 = off.
++ *
++ * Both modes above keep at least 64 retired names per dynamic buffer, whatever its
++ * size. For a big dynamic vertex buffer that is a lot of memory: FIFA 12 (32-bit,
++ * D3D9, 0.2.181 player log) renames a ~24 MB buffer, and the census just before the
++ * 32-bit window ran out read "buffers by size: ... >16M 1792MB/1510" with
++ * "buffer live 1808MB", then "[va-scan] FAILED window 0x7900110000..0x7a00000000
++ * size 0x17f0000 ... gaps-exhausted" and the newBuffer refusal. On a 32-bit guest
++ * every CpuPlaced name lives inside the 4 GB guest window.
++ *
++ * On, a buffer keeps at most max(2, <MiB>*1MiB / length) GPU-complete retired names
++ * when that is fewer than the mode above would keep. Only entries the GPU has
++ * finished with are ever released (same rule as the trims above), so this can only
++ * cost reuse hits (more fresh allocations), never correctness. Small buffers are
++ * untouched: a 64 KB buffer under a 256 MiB cap still keeps its 64. */
++static uint32_t
++dynKeepCapFor(uint64_t length) {
++  static const uint64_t cap_bytes = [] {
++    const std::string v = env::getEnvVar("MADEIRA_DXMT_DYN_KEEP_MB");
++    long mb = v.empty() ? 0 : std::strtol(v.c_str(), nullptr, 0);
++    if (mb < 0) mb = 0;
++    if (mb)
++      ERR("[dyn-keep-mb] MADEIRA_DXMT_DYN_KEEP_MB=", mb,
++          " (retired names of a big dynamic buffer capped by bytes; off: env.MADEIRA_DXMT_DYN_KEEP_MB = 0)");
++    return (uint64_t)mb << 20;
++  }();
++  if (!cap_bytes || !length)
++    return 0;
++  uint64_t k = cap_bytes / length;
++  return (uint32_t)std::max<uint64_t>(std::min<uint64_t>(k, 65536), 2);
++}
++
+ DynamicBuffer::DynamicBuffer(Buffer *buffer, Flags<BufferAllocationFlag> flags) :
+     buffer(buffer),
+     flags_(flags),
+@@ -106,7 +138,12 @@ DynamicBuffer::allocate(uint64_t coherent_seq_id, bool *out_minted_fresh) {
+    *
+    * The walk and the trim now run for EVERY instance; only the statistics are
+    * gated. Behaviour must never depend on diagnostic capacity. */
+-  if (const uint32_t keep = dynKeepFor(buffer ? buffer->length() : 0)) {
++  const uint64_t dyn_length = buffer ? buffer->length() : 0;
++  const uint32_t keep_cap = dynKeepCapFor(dyn_length);   /* dyn-keep-mb, 0 = off */
++  uint32_t keep_mode = dynKeepFor(dyn_length);
++  if (keep_cap && keep_mode > keep_cap)
++    keep_mode = keep_cap;
++  if (const uint32_t keep = keep_mode) {
+     /* DXMT_DYN_KEEP: fifo is in non-decreasing will_free_at order, so
+      * dropping from the front while the front is GPU-complete never touches a fenced
+      * entry; O(dropped), no walk. */
+@@ -161,8 +198,10 @@ DynamicBuffer::allocate(uint64_t coherent_seq_id, bool *out_minted_fresh) {
+      * A blanket depth cap would be a use-after-free: an entry whose
+      * will_free_at still exceeds coherent_seq_id can be in GPU use right now. */
+     enum { DYN_KEEP_ELIGIBLE = 64 };
+-    if (en > DYN_KEEP_ELIGIBLE) {
+-      uint64_t drop = en - DYN_KEEP_ELIGIBLE, freed = 0, freed_n = 0;
++    const uint64_t keep_eligible =
++        keep_cap && keep_cap < DYN_KEEP_ELIGIBLE ? keep_cap : DYN_KEEP_ELIGIBLE;   /* dyn-keep-mb */
++    if (en > keep_eligible) {
++      uint64_t drop = en - keep_eligible, freed = 0, freed_n = 0;
+       while (drop && !fifo.empty()) {
+         const QueueEntry &f = fifo.front();
+         if (f.will_free_at > coherent_seq_id) break;   /* never touch fenced */
+diff --git a/src/dxmt/dxmt_format.cpp b/src/dxmt/dxmt_format.cpp
+index d767a8b..c48a583 100644
+--- a/src/dxmt/dxmt_format.cpp
++++ b/src/dxmt/dxmt_format.cpp
+@@ -2,6 +2,7 @@
+ #include "dxmt_format.hpp"
+ #include "util_error.hpp"
+ #include "log/log.hpp"   /* ml752 */
++#include "util_env.hpp"   /* dxmt-rg32-atomic-apple9 */
+ #include "dxgi.h"
+ #include <cassert>
+ #include <cmath>
+@@ -188,8 +189,10 @@ FormatCapabilityInspector::Inspect(WMT::Device device) {
+     }
+     // Apple 8: M2
+ 
+-    APPEND_CAP(WMTPixelFormatRG32Uint, FormatCapability::Atomic)
+-    APPEND_CAP(WMTPixelFormatRG32Sint, FormatCapability::Atomic)
++    if (RG32AtomicSupported(device)) {   /* dxmt-rg32-atomic-apple9 */
++      APPEND_CAP(WMTPixelFormatRG32Uint, FormatCapability::Atomic)
++      APPEND_CAP(WMTPixelFormatRG32Sint, FormatCapability::Atomic)
++    }
+ 
+     APPEND_CAP(WMTPixelFormatDepth16Unorm, FormatCapability::Sparse)
+     APPEND_CAP(WMTPixelFormatStencil8, FormatCapability::Sparse)
+@@ -328,6 +331,19 @@ FormatCapabilityInspector::Inspect(WMT::Device device) {
+   }
+ };
+ 
++bool
++RG32AtomicSupported(WMT::Device device) {   /* dxmt-rg32-atomic-apple9 */
++  static const bool apple9_rule = [] {
++    const bool on = env::getEnvVar("MADEIRA_DXMT_RG32_APPLE9") == "1";
++    if (on)
++      Logger::warn("[dxmt-rg32-apple9] on: RG32 64-bit texture atomics need Apple9");
++    return on;
++  }();
++  if (!apple9_rule)
++    return device.supportsFamily(WMTGPUFamilyApple8);
++  return device.supportsFamily(WMTGPUFamilyApple9);
++}
++
+ WMTPixelFormat
+ Forget_sRGB(WMTPixelFormat format) {
+   switch (format) {
+diff --git a/src/dxmt/dxmt_format.hpp b/src/dxmt/dxmt_format.hpp
+index 2b5f946..7f65c76 100644
+--- a/src/dxmt/dxmt_format.hpp
++++ b/src/dxmt/dxmt_format.hpp
+@@ -26,6 +26,13 @@ public:
+   void Inspect(WMT::Device device);
+ };
+ 
++/* dxmt-rg32-atomic-apple9 (Madeira): may RG32Uint/RG32Sint textures carry 64-bit
++ * atomic usage? Upstream asks for Apple8. On iOS, A15/A16 (Apple8) GPUs lack
++ * 64-bit texture atomics (Godot/Redot gate them on Apple9, or Apple8 on Mac only).
++ * Opt-in: env MADEIRA_DXMT_RG32_APPLE9=1 asks for Apple9 instead. Unset or 0 =
++ * upstream behaviour. Idea from VertXcorporation's 2-byte DXMT patch (Dec 2026). */
++bool RG32AtomicSupported(WMT::Device device);
++
+ WMTPixelFormat Forget_sRGB(WMTPixelFormat format);
+ WMTPixelFormat Recall_sRGB(WMTPixelFormat format);
+ 
+diff --git a/src/dxmt/dxmt_presenter.cpp b/src/dxmt/dxmt_presenter.cpp
+index 40854c0..1c633c8 100644
+--- a/src/dxmt/dxmt_presenter.cpp
++++ b/src/dxmt/dxmt_presenter.cpp
+@@ -5,6 +5,9 @@
+ #include "dxmt_presenter.hpp"
+ #include "util_likely.hpp"
+ #include "dxmt_mem_census.hpp"
++#include "util_env.hpp"
++#include <cstdio>
++#include <string>
+ #include "log/log.hpp"
+ #include "util_env.hpp"
+ 
+@@ -66,6 +69,22 @@ Presenter::changeLayerProperties(
+   should_invalidated |= sample_count_ != sample_count;
+   sample_count_ = sample_count;
+   layer_props_.pixel_format = Forget_sRGB(format);
++  /* MADEIRA dxmt-layer-bgr10a2 (from Alloy by Flake, patches/dxmt-main/0012, GPL-3.0; credit FlakeIdea/alloy):
++   * a R10G10B10A2 back buffer (most Unreal Engine games) gets an RGB10A2Unorm layer. On macOS that layer is
++   * composited every frame; BGR10A2Unorm (same ten bits, other order) goes to the display directly. The present
++   * pass draws the back buffer into the layer, so only the layer's channel order changes. Whether iOS composites
++   * RGB10A2 layers too is UNPROVEN. Opt-in: env.MADEIRA_DXMT_LAYER_BGR10 = 1; unset or 0 = stock. */
++  {
++    static int on = -1;
++    if (on < 0) {
++      std::string v = env::getEnvVar("MADEIRA_DXMT_LAYER_BGR10");
++      on = (!v.empty() && v != "0") ? 1 : 0;
++      if (on)
++        fprintf(stderr, "[dxmt-layer-bgr10a2] on: RGB10A2 layers become BGR10A2\n");
++    }
++    if (on && layer_props_.pixel_format == WMTPixelFormatRGB10A2Unorm)
++      layer_props_.pixel_format = WMTPixelFormatBGR10A2Unorm;
++  }
+   layer_props_.drawable_height = height;
+   layer_props_.drawable_width = width;
+   colorspace_ = colorspace;
+diff --git a/src/dxmt/dxmt_ring_bump_allocator.hpp b/src/dxmt/dxmt_ring_bump_allocator.hpp
+index 12372da..3da6681 100644
+--- a/src/dxmt/dxmt_ring_bump_allocator.hpp
++++ b/src/dxmt/dxmt_ring_bump_allocator.hpp
+@@ -67,7 +67,7 @@ madeiraSmallRingsHere() {
+       i = j + 1;
+     }
+     if (hit)
+-      WARN("[small-rings] madeira-bcd: ", exe, " uses ", kMadeiraSmallRingBlockSize >> 20,
++      WARN("[small-rings] madeira-cmp: ", exe, " uses ", kMadeiraSmallRingBlockSize >> 20,
+            " MB staging and upload ring blocks (DXMT_SMALL_RINGS)");
+     return hit;
+   }();
+diff --git a/src/dxmt/dxmt_statistics.hpp b/src/dxmt/dxmt_statistics.hpp
+index 2d549c8..b5a612b 100644
+--- a/src/dxmt/dxmt_statistics.hpp
++++ b/src/dxmt/dxmt_statistics.hpp
+@@ -43,10 +43,13 @@ struct FrameStatistics {
+   clock::duration commit_interval{};
+   uint32_t render_pass_count = 0;
+   uint32_t render_pass_optimized = 0;
++  uint32_t render_pass_argbuf_split = 0;  /* pass-merge-argbuf-1 */
++  uint32_t render_pass_argbuf_merged = 0; /* pass-merge-argbuf-1 */
+   uint32_t clear_pass_count = 0;
+   uint32_t clear_pass_optimized = 0;
+   uint32_t resolve_pass_optimized = 0;
+   uint32_t compute_pass_count = 0;
++  uint32_t compute_pass_merged = 0; /* pass-merge-compute-1 */
+   uint32_t blit_pass_count = 0;
+   uint32_t event_stall = 0;
+   uint32_t latency = 0;
+@@ -65,10 +68,13 @@ struct FrameStatistics {
+     commit_interval = {};
+     render_pass_count = 0;
+     render_pass_optimized = 0;
++    render_pass_argbuf_split = 0;
++    render_pass_argbuf_merged = 0;
+     clear_pass_count = 0;
+     clear_pass_optimized = 0;
+     resolve_pass_optimized = 0;
+     compute_pass_count = 0;
++    compute_pass_merged = 0;
+     blit_pass_count = 0;
+     event_stall = 0;
+     latency = 0;
+diff --git a/src/winemetal/unix/winemetal_unix.c b/src/winemetal/unix/winemetal_unix.c
+index 11d10ff..a08cc2d 100644
+--- a/src/winemetal/unix/winemetal_unix.c
++++ b/src/winemetal/unix/winemetal_unix.c
+@@ -644,6 +644,281 @@ static void madeira_gpu_meter_attach(id<MTLCommandBuffer> cmdbuf) {
+   }];
+ }
+ 
++/* madeira pass-time trace (rev=pass-time-1). Off unless the game's config sets
++ * env.MADEIRA_PASS_TIME_TRACE = 1. A.A.U. Black Site spends 35-44 ms of GPU
++ * time a frame ([gpu-perf], Dec 12 log) and no line says which passes, or
++ * whether vertex or pixel work, take it. With the switch on, every render pass
++ * gets four GPU timestamps (vertex start/end, fragment start/end) and every
++ * compute pass two, through a Metal counter sample buffer at stage
++ * boundaries. When a command buffer completes its samples are read back and
++ * summed; about every 3 s one summary line and the 8 costliest pass shapes are
++ * printed. Vertex and fragment work of a pass overlap on Apple GPUs, so their
++ * sum can be more than the pass's wall time. Command buffers that go through
++ * the remote path (wmtr) are not traced. Changes no rendering state. */
++/* pass-time-1b (0012): a counter sample buffer is at most 32768 B = 4096 samples = 1024 slots of 4. */
++#define MADEIRA_PT_SLOTS 1024u
++#define MADEIRA_PT_TOP 64u
++struct madeira_pt_meta {
++  uint8_t kind; /* 1 render, 2 compute */
++  uint8_t ncolor;
++  uint8_t depth;
++  uint8_t c0_load, c0_store, d_load, d_store, pad;
++  uint32_t w, h;
++  uint32_t c0_fmt, d_fmt;
++};
++struct madeira_pt_agg {
++  struct madeira_pt_meta m;
++  uint32_t n;
++  uint64_t vtx, frag; /* GPU ticks */
++};
++static struct madeira_pt_meta g_pt_meta[MADEIRA_PT_SLOTS];
++static struct madeira_pt_agg g_pt_top[MADEIRA_PT_TOP];
++static id<MTLCounterSampleBuffer> g_pt_samples;
++static id<MTLDevice> g_pt_device;
++static os_unfair_lock g_pt_lock = OS_UNFAIR_LOCK_INIT;     /* slots */
++static os_unfair_lock g_pt_agg_lock = OS_UNFAIR_LOCK_INIT; /* sums */
++static uint32_t g_pt_next;
++static _Atomic int g_pt_state = -1; /* -1 not decided, 0 off, 1 on */
++static char g_pt_key;
++static uint32_t g_pt_render_n, g_pt_compute_n, g_pt_unsampled, g_pt_other_n;
++static uint64_t g_pt_vtx, g_pt_frag, g_pt_comp, g_pt_other_ticks;
++static uint64_t g_pt_win_mach;
++static MTLTimestamp g_pt_win_gpu;
++
++static uint64_t madeira_pt_mach_ns(uint64_t t) {
++  static mach_timebase_info_data_t tb;
++  if (!tb.denom) mach_timebase_info(&tb);
++  return t * tb.numer / tb.denom;
++}
++
++static int madeira_pt_on(id<MTLDevice> dev) {
++  int st = atomic_load_explicit(&g_pt_state, memory_order_acquire);
++  if (st >= 0) return st;
++  os_unfair_lock_lock(&g_pt_lock);
++  st = atomic_load_explicit(&g_pt_state, memory_order_relaxed);
++  if (st < 0) {
++    const char *e = getenv("MADEIRA_PASS_TIME_TRACE");
++    st = 0;
++    if (e && *e && strcmp(e, "0") != 0 && dev && !wmtr_enabled()) {
++      if (![dev supportsCounterSampling:MTLCounterSamplingPointAtStageBoundary]) {
++        fprintf(stderr, "[pass-time] rev=pass-time-1 this GPU cannot take timestamps at stage boundaries; trace off\n");
++      } else {
++        id<MTLCounterSet> timestamps = nil;
++        for (id<MTLCounterSet> set in dev.counterSets)
++          if ([set.name isEqualToString:MTLCommonCounterSetTimestamp]) timestamps = set;
++        if (!timestamps) {
++          fprintf(stderr, "[pass-time] rev=pass-time-1 no timestamp counter set; trace off\n");
++        } else {
++          MTLCounterSampleBufferDescriptor *d = [[MTLCounterSampleBufferDescriptor alloc] init];
++          d.counterSet = timestamps;
++          d.storageMode = MTLStorageModeShared;
++          d.sampleCount = MADEIRA_PT_SLOTS * 4;
++          NSError *err = nil;
++          g_pt_samples = [dev newCounterSampleBufferWithDescriptor:d error:&err];
++          [d release];
++          if (g_pt_samples) {
++            MTLTimestamp cpu;
++            g_pt_device = [dev retain];
++            [dev sampleTimestamps:&cpu gpuTimestamp:&g_pt_win_gpu];
++            g_pt_win_mach = mach_absolute_time();
++            st = 1;
++            fprintf(stderr, "[pass-time] rev=pass-time-1 on: GPU time per render and compute pass, a summary about every 3 s "
++                            "(env.MADEIRA_PASS_TIME_TRACE = 0 turns it off)\n");
++          } else {
++            fprintf(stderr, "[pass-time] rev=pass-time-1 could not make a counter sample buffer (%s); trace off\n",
++                    err ? err.localizedDescription.UTF8String : "no error given");
++          }
++        }
++      }
++    }
++    atomic_store_explicit(&g_pt_state, st, memory_order_release);
++  }
++  os_unfair_lock_unlock(&g_pt_lock);
++  return st;
++}
++
++/* Reserve a slot (4 samples) and remember it on the command buffer. */
++static uint32_t madeira_pt_slot(id<MTLCommandBuffer> cb, const struct madeira_pt_meta *meta) {
++  os_unfair_lock_lock(&g_pt_lock);
++  uint32_t slot = g_pt_next++ % MADEIRA_PT_SLOTS;
++  g_pt_meta[slot] = *meta;
++  os_unfair_lock_unlock(&g_pt_lock);
++  NSMutableData *slots = objc_getAssociatedObject(cb, &g_pt_key);
++  if (!slots) {
++    slots = [[NSMutableData alloc] init];
++    objc_setAssociatedObject(cb, &g_pt_key, slots, OBJC_ASSOCIATION_RETAIN);
++    [slots release];
++  }
++  [slots appendBytes:&slot length:sizeof slot];
++  return slot;
++}
++
++static void madeira_pt_attach_render(id<MTLCommandBuffer> cb, MTLRenderPassDescriptor *descriptor,
++                                     const struct WMTRenderPassInfo *info) {
++  if (!madeira_pt_on(cb.device)) return;
++  struct madeira_pt_meta m;
++  memset(&m, 0, sizeof m);
++  m.kind = 1;
++  m.c0_load = m.c0_store = m.d_load = m.d_store = 255;
++  for (unsigned i = 0; i < 8; i++) {
++    if (!info->colors[i].texture) continue;
++    if (!m.ncolor) {
++      id<MTLTexture> t = (id<MTLTexture>)info->colors[i].texture;
++      m.c0_fmt = (uint32_t)t.pixelFormat;
++      m.w = (uint32_t)(t.width >> info->colors[i].level);
++      m.h = (uint32_t)(t.height >> info->colors[i].level);
++      m.c0_load = info->colors[i].load_action;
++      m.c0_store = info->colors[i].store_action;
++    }
++    m.ncolor++;
++  }
++  if (info->depth.texture) {
++    id<MTLTexture> t = (id<MTLTexture>)info->depth.texture;
++    m.depth = 1;
++    m.d_fmt = (uint32_t)t.pixelFormat;
++    m.d_load = info->depth.load_action;
++    m.d_store = info->depth.store_action;
++    if (!m.w) {
++      m.w = (uint32_t)(t.width >> info->depth.level);
++      m.h = (uint32_t)(t.height >> info->depth.level);
++    }
++  }
++  if (!m.w) { m.w = info->render_target_width; m.h = info->render_target_height; }
++  uint32_t slot = madeira_pt_slot(cb, &m);
++  MTLRenderPassSampleBufferAttachmentDescriptor *a = descriptor.sampleBufferAttachments[0];
++  a.sampleBuffer = g_pt_samples;
++  a.startOfVertexSampleIndex = slot * 4;
++  a.endOfVertexSampleIndex = slot * 4 + 1;
++  a.startOfFragmentSampleIndex = slot * 4 + 2;
++  a.endOfFragmentSampleIndex = slot * 4 + 3;
++}
++
++/* Returns a compute encoder with timestamps, or nil when the trace is off. */
++static id<MTLComputeCommandEncoder> madeira_pt_compute_encoder(id<MTLCommandBuffer> cb, MTLDispatchType type) {
++  if (!madeira_pt_on(cb.device)) return nil;
++  struct madeira_pt_meta m;
++  memset(&m, 0, sizeof m);
++  m.kind = 2;
++  m.c0_load = m.c0_store = m.d_load = m.d_store = 255;
++  uint32_t slot = madeira_pt_slot(cb, &m);
++  MTLComputePassDescriptor *d = [[MTLComputePassDescriptor alloc] init];
++  d.dispatchType = type;
++  MTLComputePassSampleBufferAttachmentDescriptor *a = d.sampleBufferAttachments[0];
++  a.sampleBuffer = g_pt_samples;
++  a.startOfEncoderSampleIndex = slot * 4;
++  a.endOfEncoderSampleIndex = slot * 4 + 1;
++  id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoderWithDescriptor:d];
++  [d release];
++  return enc;
++}
++
++static int madeira_pt_ts_ok(MTLTimestamp a, MTLTimestamp b) {
++  return a && b && a != MTLCounterErrorValue && b != MTLCounterErrorValue && b >= a;
++}
++
++static const char *madeira_pt_act(uint8_t v, int store) {
++  if (v == 255) return "-";
++  if (store) return v == 0 ? "dontcare" : v == 1 ? "store" : v == 2 ? "resolve" : "other";
++  return v == 0 ? "dontcare" : v == 1 ? "load" : v == 2 ? "clear" : "other";
++}
++
++static int madeira_pt_cmp(const void *a, const void *b) {
++  const struct madeira_pt_agg *x = a, *y = b;
++  uint64_t tx = x->vtx + x->frag, ty = y->vtx + y->frag;
++  return tx < ty ? 1 : tx > ty ? -1 : 0;
++}
++
++/* Called with g_pt_agg_lock held. */
++static void madeira_pt_report_locked(void) {
++  uint64_t now = mach_absolute_time();
++  uint64_t wall_ns = madeira_pt_mach_ns(now - g_pt_win_mach);
++  if (wall_ns < 3000000000ull) return;
++  MTLTimestamp cpu, gpu;
++  [g_pt_device sampleTimestamps:&cpu gpuTimestamp:&gpu];
++  double ns_per_tick = (gpu > g_pt_win_gpu) ? (double)wall_ns / (double)(gpu - g_pt_win_gpu) : 1.0;
++  double secs = wall_ns / 1e9;
++  double ms_s = ns_per_tick / 1e6 / secs; /* ticks -> ms per second */
++  fprintf(stderr,
++          "[pass-time] rev=pass-time-1 %.1f s: render passes %.0f/s, vertex %.1f ms/s, fragment %.1f ms/s | compute passes "
++          "%.0f/s, %.1f ms/s | unsampled %u, shapes not listed %u (%.1f ms/s) | 1 GPU tick = %.3f ns\n",
++          secs, g_pt_render_n / secs, g_pt_vtx * ms_s, g_pt_frag * ms_s, g_pt_compute_n / secs, g_pt_comp * ms_s,
++          g_pt_unsampled, g_pt_other_n, g_pt_other_ticks * ms_s, ns_per_tick);
++  qsort(g_pt_top, MADEIRA_PT_TOP, sizeof g_pt_top[0], madeira_pt_cmp);
++  for (unsigned i = 0; i < 8 && g_pt_top[i].n; i++) {
++    const struct madeira_pt_agg *t = &g_pt_top[i];
++    double per = ns_per_tick / 1e6 / t->n;
++    if (t->m.kind == 2) {
++      fprintf(stderr, "[pass-time] top %u) compute: %.0f/s, %.3f ms per pass, %.1f ms/s\n", i + 1, t->n / secs,
++              t->vtx * per, (t->vtx + t->frag) * ms_s);
++      continue;
++    }
++    fprintf(stderr,
++            "[pass-time] top %u) render %ux%u, %u colour (fmt %u, load %s, store %s), depth %s (fmt %u, load %s, store %s): "
++            "%.0f/s, vertex %.3f ms + fragment %.3f ms per pass, %.1f ms/s\n",
++            i + 1, t->m.w, t->m.h, t->m.ncolor, t->m.c0_fmt, madeira_pt_act(t->m.c0_load, 0),
++            madeira_pt_act(t->m.c0_store, 1), t->m.depth ? "yes" : "no", t->m.d_fmt, madeira_pt_act(t->m.d_load, 0),
++            madeira_pt_act(t->m.d_store, 1), t->n / secs, t->vtx * per, t->frag * per, (t->vtx + t->frag) * ms_s);
++  }
++  memset(g_pt_top, 0, sizeof g_pt_top);
++  g_pt_render_n = g_pt_compute_n = g_pt_unsampled = g_pt_other_n = 0;
++  g_pt_vtx = g_pt_frag = g_pt_comp = g_pt_other_ticks = 0;
++  g_pt_win_mach = now;
++  g_pt_win_gpu = gpu;
++}
++
++static void madeira_pt_add_locked(const struct madeira_pt_meta *m, uint64_t vtx, uint64_t frag) {
++  for (unsigned i = 0; i < MADEIRA_PT_TOP; i++) {
++    struct madeira_pt_agg *t = &g_pt_top[i];
++    if (t->n && memcmp(&t->m, m, sizeof *m)) continue;
++    if (!t->n) t->m = *m;
++    t->n++;
++    t->vtx += vtx;
++    t->frag += frag;
++    return;
++  }
++  g_pt_other_n++;
++  g_pt_other_ticks += vtx + frag;
++}
++
++static void madeira_pt_commit(id<MTLCommandBuffer> cb) {
++  if (atomic_load_explicit(&g_pt_state, memory_order_acquire) != 1) return;
++  NSMutableData *slots = objc_getAssociatedObject(cb, &g_pt_key);
++  if (!slots || !slots.length) return;
++  NSData *copy = [slots copy];
++  objc_setAssociatedObject(cb, &g_pt_key, nil, OBJC_ASSOCIATION_RETAIN);
++  [cb addCompletedHandler:^(id<MTLCommandBuffer> buffer) {
++    (void)buffer;
++    const uint32_t *ids = copy.bytes;
++    size_t count = copy.length / sizeof(uint32_t);
++    os_unfair_lock_lock(&g_pt_agg_lock);
++    for (size_t i = 0; i < count; i++) {
++      uint32_t slot = ids[i];
++      struct madeira_pt_meta m = g_pt_meta[slot];
++      NSData *res = [g_pt_samples resolveCounterRange:NSMakeRange(slot * 4, m.kind == 2 ? 2 : 4)];
++      if (!res || res.length < (m.kind == 2 ? 2 : 4) * sizeof(MTLCounterResultTimestamp)) { g_pt_unsampled++; continue; }
++      const MTLCounterResultTimestamp *ts = res.bytes;
++      if (m.kind == 2) {
++        if (!madeira_pt_ts_ok(ts[0].timestamp, ts[1].timestamp)) { g_pt_unsampled++; continue; }
++        uint64_t c = ts[1].timestamp - ts[0].timestamp;
++        g_pt_compute_n++;
++        g_pt_comp += c;
++        madeira_pt_add_locked(&m, c, 0);
++        continue;
++      }
++      uint64_t v = madeira_pt_ts_ok(ts[0].timestamp, ts[1].timestamp) ? ts[1].timestamp - ts[0].timestamp : 0;
++      uint64_t f = madeira_pt_ts_ok(ts[2].timestamp, ts[3].timestamp) ? ts[3].timestamp - ts[2].timestamp : 0;
++      if (!v && !f) { g_pt_unsampled++; continue; }
++      g_pt_render_n++;
++      g_pt_vtx += v;
++      g_pt_frag += f;
++      madeira_pt_add_locked(&m, v, f);
++    }
++    madeira_pt_report_locked();
++    os_unfair_lock_unlock(&g_pt_agg_lock);
++  }];
++  [copy release];
++}
++
+ static NTSTATUS
+ _MTLCommandBuffer_commit(void *obj) {
+   struct unixcall_generic_obj_noret *params = obj;
+@@ -668,6 +943,7 @@ _MTLCommandBuffer_commit(void *obj) {
+   }
+   if (atomic_load_explicit(&g_madeira_gpu_meter, memory_order_relaxed))
+     madeira_gpu_meter_attach((id<MTLCommandBuffer>)params->handle);
++  madeira_pt_commit((id<MTLCommandBuffer>)params->handle); /* pass-time-1: no-op unless MADEIRA_PASS_TIME_TRACE */
+   [(id<MTLCommandBuffer>)params->handle commit];
+   return STATUS_SUCCESS;
+ }
+@@ -945,7 +1221,7 @@ CREATES(_MTLDevice_newSamplerState)(void *obj) {
+       int ok = [device supportsFamily:(MTLGPUFamily)1010] && [sampler_desc respondsToSelector:sel];
+       if (ok) ((void (*)(id, SEL, NSUInteger))objc_msgSend)(sampler_desc, sel, (NSUInteger)(tag & 3));
+       if (said++ < 6)
+-        fprintf(stderr, "[sampler-reduction] madeira-bcd %s sampler: %s (min %lu mag %lu mip %lu)\n",
++        fprintf(stderr, "[sampler-reduction] madeira-cmp %s sampler: %s (min %lu mag %lu mip %lu)\n",
+                 tag == 0xA1 ? "MINIMUM" : "MAXIMUM",
+                 ok ? "Metal reductionMode set" : "this device has no Metal reduction (needs an Apple10 GPU and iOS 26) -- averaging",
+                 (unsigned long)info->min_filter, (unsigned long)info->mag_filter, (unsigned long)info->mip_filter);
+@@ -1996,8 +2272,12 @@ _MTLCommandBuffer_computeCommandEncoder(void *obj) {
+     if (!params->ret) fprintf(stderr, "[wmt-remote] host refused a compute encoder\n");
+     return STATUS_SUCCESS;
+   }
+-  params->ret = (obj_handle_t)[(id<MTLCommandBuffer>)params->handle
+-      computeCommandEncoderWithDispatchType:params->arg ? MTLDispatchTypeConcurrent : MTLDispatchTypeSerial];
++  /* pass-time-1: with MADEIRA_PASS_TIME_TRACE the encoder carries timestamps */
++  params->ret = (obj_handle_t)madeira_pt_compute_encoder((id<MTLCommandBuffer>)params->handle,
++      params->arg ? MTLDispatchTypeConcurrent : MTLDispatchTypeSerial);
++  if (!params->ret)
++    params->ret = (obj_handle_t)[(id<MTLCommandBuffer>)params->handle
++        computeCommandEncoderWithDispatchType:params->arg ? MTLDispatchTypeConcurrent : MTLDispatchTypeSerial];
+   if (params->ret && madeira_frame_hooks_on()) ios_frame_pass(2, 0, 0, 0);
+   return STATUS_SUCCESS;
+ }
+@@ -2102,6 +2382,7 @@ _MTLCommandBuffer_renderCommandEncoder(void *obj) {
+     descriptor.tileHeight = info->tile_height;
+   }
+ 
++  madeira_pt_attach_render((id<MTLCommandBuffer>)params->handle, descriptor, info); /* pass-time-1: no-op unless MADEIRA_PASS_TIME_TRACE */
+   params->ret = (obj_handle_t)[(id<MTLCommandBuffer>)params->handle renderCommandEncoderWithDescriptor:descriptor];
+ 
+   /* Count realized native passes, including clears and the final present.
+@@ -2416,7 +2697,7 @@ static id<MTLFunction> madeira_null_fs_get(id<MTLDevice> dev) {
+     madeira_null_fs_fn = madeira_null_fs_lib ? [madeira_null_fs_lib newFunctionWithName:@"madeira_null_fragment"] : nil;
+     madeira_null_fs_dev = dev;
+     if (!madeira_null_fs_fn)
+-      fprintf(stderr, "[null-fs] madeira-bcd empty fragment function could not be compiled: %s\n",
++      fprintf(stderr, "[null-fs] madeira-cmp empty fragment function could not be compiled: %s\n",
+               e ? [[e localizedDescription] UTF8String] : "?");
+   });
+   return madeira_null_fs_dev == dev ? madeira_null_fs_fn : nil;
+@@ -2431,7 +2712,7 @@ static int madeira_null_fs_fix(id<MTLDevice> dev, MTLMeshRenderPipelineDescripto
+   f = on ? madeira_null_fs_get(dev) : nil;
+   if (!f) {
+     if (said++ < 8)
+-      fprintf(stderr, "[null-fs] madeira-bcd %s pipeline with no pixel shader REFUSED (%s)\n", who,
++      fprintf(stderr, "[null-fs] madeira-cmp %s pipeline with no pixel shader REFUSED (%s)\n", who,
+               on ? "no empty fragment function" : "gs-null-fragment = 0");
+     return 0;
+   }
+@@ -2439,7 +2720,7 @@ static int madeira_null_fs_fix(id<MTLDevice> dev, MTLMeshRenderPipelineDescripto
+   for (unsigned c = 0; c < 8; c++) d.colorAttachments[c].writeMask = MTLColorWriteMaskNone;
+   d.alphaToCoverageEnabled = NO;
+   if (said++ < 8)
+-    fprintf(stderr, "[null-fs] madeira-bcd %s pipeline with no pixel shader: empty fragment function, "
++    fprintf(stderr, "[null-fs] madeira-cmp %s pipeline with no pixel shader: empty fragment function, "
+                     "no colour writes (gs-null-fragment = 0 refuses it)\n", who);
+   return 1;
+ }
+@@ -8296,7 +8577,7 @@ static int madeira_pso_warm_setup(void) {
+     dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0);
+     for (long long i = 0; i < n; i++) madeira_pso_warm_q[i] = dispatch_queue_create("madeira.pso-warm", attr);
+     madeira_pso_warm_nq = (unsigned)n;
+-    fprintf(stderr, "[pso-warm] madeira-bcd pipeline cache warm-up on: %lld utility queue(s) (madeira.cfg pso-warm)\n", n);
++    fprintf(stderr, "[pso-warm] madeira-cmp pipeline cache warm-up on: %lld utility queue(s) (madeira.cfg pso-warm)\n", n);
+   });
+   return madeira_pso_warm_nq > 0;
+ }
+@@ -8322,7 +8603,7 @@ static void madeira_pso_warm_note(uint64_t ns, int ok) {
+     double msc = (double)atomic_load_explicit(&madeira_pso_warm_ns_compiled, memory_order_relaxed) / 1e6;
+     double msh = (double)atomic_load_explicit(&madeira_pso_warm_ns_hits, memory_order_relaxed) / 1e6;
+     atomic_store_explicit(&madeira_pso_warm_said_ns, now, memory_order_relaxed);
+-    fprintf(stderr, "[pso-warm] madeira-bcd %ld of %ld pipelines warmed: %ld compiled (avg %.1f ms), "
++    fprintf(stderr, "[pso-warm] madeira-cmp %ld of %ld pipelines warmed: %ld compiled (avg %.1f ms), "
+                     "%ld already in Metal's cache (avg %.2f ms), %ld failed; %ld waiting\n",
+             done, sent, compiled, compiled > 0 ? msc / compiled : 0.0, hits, hits ? msh / hits : 0.0, failed,
+             sent > done ? sent - done : 0);
+@@ -8452,7 +8733,7 @@ static uint32_t madeira_scn_open(const char *dir) {
+       madeira_scn_tab[madeira_scn_n].fd = fd;
+       h = ++madeira_scn_n;
+     } else
+-      fprintf(stderr, "[sc-native] madeira-bcd cannot open the shader cache directory (errno %d); "
++      fprintf(stderr, "[sc-native] madeira-cmp cannot open the shader cache directory (errno %d); "
+                       "madeira-d3d12 keeps Wine's file calls\n", errno);
+   }
+   pthread_mutex_unlock(&madeira_scn_mu);
+@@ -8477,7 +8758,7 @@ static void madeira_scn_name(const uint64_t key[2], char out[64]) {
+ static void madeira_scn_error(const char *what, int e) {
+   uint32_t n = atomic_fetch_add_explicit(&madeira_scn_errors, 1, memory_order_relaxed) + 1;
+   if (n <= 8)
+-    fprintf(stderr, "[sc-native] madeira-bcd shader cache %s failed natively (errno %d); "
++    fprintf(stderr, "[sc-native] madeira-cmp shader cache %s failed natively (errno %d); "
+                     "that entry goes through Wine's file calls\n", what, e);
+ }
+ 
+@@ -8556,7 +8837,7 @@ static uint32_t madeira_scn_put(const struct madeira_scn_io *io) {
+       if (again) {
+         uint64_t n = atomic_fetch_add_explicit(&madeira_scn_again, 1, memory_order_relaxed) + 1;
+         if (n == 1 || n == 10 || n == 100 || n % 1000 == 0)
+-          fprintf(stderr, "[sc-native] madeira-bcd %llu shader-cache entries were already there when stored "
++          fprintf(stderr, "[sc-native] madeira-cmp %llu shader-cache entries were already there when stored "
+                           "(converted twice, e.g. by two threads at once)\n", (unsigned long long)n);
+       }
+       return 1;

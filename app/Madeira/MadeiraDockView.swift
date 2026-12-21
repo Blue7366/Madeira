@@ -6,6 +6,47 @@ import SwiftUI
 
 /// State of the Madeira Dock sheet: sign-in, Valve's client components, the
 /// installed games and the last Dock result.
+/// installscript-scan-light: counting a game's install-script programs walks its folder. The Dock
+/// sheet's refresh did that for every installed game, on a drive library too, and kept doing it while
+/// a game was starting and running (seen in every stack sample of a Megabonk start on 0.2.197).
+/// With the switch: one walk at a time, each game counted once per app run, and no walk of a drive
+/// library while a session is up (that game shows no count until the next refresh without one).
+/// The installs a start itself runs are read elsewhere and are not changed.
+/// env.MADEIRA_INSTALLSCRIPT_SCAN_LIGHT = 0 turns it off.
+actor DockInstallCounts {
+    private static let shared = DockInstallCounts()
+    private var known: [String: Int] = [:]
+    private var skipLogged = false
+
+    static func count(_ game: DockGame, drive: URL) async -> Int {
+        guard MadeiraConfig.flag("MADEIRA_INSTALLSCRIPT_SCAN_LIGHT", fallback: false) else {
+            return DockInstallers.programCount(game, drive: drive)
+        }
+        return await shared.light(game, drive: drive)
+    }
+
+    private func light(_ game: DockGame, drive: URL) async -> Int {
+        let key = "\(game.id)|\(game.library)|\(game.installDir)"
+        if let count = known[key] { return count }
+        if game.library.lowercased().hasPrefix("external/") {
+            var busy = wine_process_is_running() != 0 || wineserver_is_running() != 0
+            if !busy { busy = await MainActor.run { LibraryModel.shared.current != nil } }
+            if busy {
+                if !skipLogged {
+                    skipLogged = true
+                    await MainActor.run { LogStore.shared.log("[installscript-scan] light: a session is up, drive games are not walked") }
+                }
+                return 0
+            }
+            if let count = known[key] { return count }
+        }
+        // No suspension between here and the return: the actor runs one walk at a time.
+        let count = DockInstallers.programCount(game, drive: drive)
+        known[key] = count
+        return count
+    }
+}
+
 @MainActor
 final class MadeiraDockModel: ObservableObject {
     static let shared = MadeiraDockModel()
@@ -37,7 +78,7 @@ final class MadeiraDockModel: ObservableObject {
             if DockInstallers.choiceEnabled {
                 let ledger = DockInstallLedger.load(prefix: prefix)
                 for game in found where game.installed {
-                    let count = DockInstallers.programCount(game, drive: drive)
+                    let count = await DockInstallCounts.count(game, drive: drive)
                     if count > 0 { programs[game.id] = count; runNext[game.id] = ledger.runsNext(game.id) }
                     if count > 0, let request = ledger.request(game.id) { requests[game.id] = request }
                 }
@@ -83,6 +124,26 @@ final class MadeiraDockModel: ObservableObject {
         }
     }
 
+    /// (dock-client-reseed) Opt-in: replaces a client Dock does not support with the pinned build.
+    func reseedClient() {
+        guard !preparing else { return }
+        preparing = true; error = nil; progress = "Starting…"
+        Task { @MainActor in
+            do {
+                try await SteamRuntimeInstaller.shared.reseed(prefix: MadeiraDock.prefix) { text in
+                    await MainActor.run { self.progress = text }
+                }
+                SteamLog.event("[dock-client-reseed] pinned client in place")
+            } catch {
+                self.error = error.localizedDescription
+                SteamLog.event("[dock-client-reseed] failed: \(error.localizedDescription)"
+                               + (SteamRuntimeFiles.lastConflict.map { " (at \($0))" } ?? ""))
+            }
+            preparing = false
+            refresh()
+        }
+    }
+
     /// Follows the host's report until it records a result, or the session ends
     /// without one, then removes any unconsumed sign-in transfer.
     func watchReport() {
@@ -93,7 +154,7 @@ final class MadeiraDockModel: ObservableObject {
         status = plan.map { $0 + "\n" + starting } ?? starting
         if let plan { LogStore.shared.log("[dock-installers] " + plan) }
         watch = Task { @MainActor in
-            var idle = 0, started = false, offered = false
+            var idle = 0, started = false, offered = false, hostWaited = 0, hostLate = false
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
                 let report = MadeiraDock.pollReport()
@@ -135,7 +196,21 @@ final class MadeiraDockModel: ObservableObject {
                     status = ended + "\n" + DockInstallers.restartWords
                     LogStore.shared.log("[dock-installers] the session still runs 45 s after the installs ended (a program they started); the restart is offered now")
                     LibraryModel.shared.restartNotice = DockInstallers.restartNotice(ended)
+                    LibraryModel.shared.installsRestartReady = true
                 }
+                // A start that runs installs first starts the host from the same cmd. If that host died at
+                // its start (the session itself keeps running), no field ever appears: say so, after 2 min.
+                if DockInstallers.script != nil, !DockInstallers.installsOnly, report.fields.isEmpty, report.result == nil,
+                   running, DockInstallers.installsIdle {
+                    hostWaited += 1
+                    if hostWaited >= 60 {   // kept on every pass: the installs poll above rewrites status each time
+                        status = "Madeira Dock's host did not start after the one-time installs. Press Stop and start the game again; the installs are skipped next time. Export the log if it repeats."
+                        if !hostLate {
+                            hostLate = true
+                            LogStore.shared.log("[madeira-dock] no host report 120 s after the one-time installs step; the host most likely died at its start", level: .error)
+                        }
+                    }
+                } else { hostWaited = 0 }
                 if started && idle >= 5 {
                     if DockInstallers.installsOnly {
                         // madeira-bcd: a session of one-time installs ends after its batch, and the
@@ -145,6 +220,7 @@ final class MadeiraDockModel: ObservableObject {
                         status = ended + "\n" + DockInstallers.restartWords
                         LogStore.shared.log("[dock-installers] the installs-only session ended; the game starts after Madeira is restarted")
                         LibraryModel.shared.restartNotice = DockInstallers.restartNotice(DockInstallers.poll(drive: MadeiraDock.drive))
+                        LibraryModel.shared.installsRestartReady = true
                     } else {
                         status = "Madeira Dock stopped before reporting a result. Export the log."
                         LogStore.shared.log("[madeira-dock] session ended without a host result", level: .error)
@@ -184,7 +260,14 @@ struct MadeiraDockView: View {
                 }
                 Section {
                     if dock.clientInstalled {
-                        Label("Valve's client components are installed", systemImage: "checkmark.circle")
+                        if dock.preparing {
+                            HStack(spacing: 12) { ProgressView(); Text(dock.progress).foregroundStyle(.secondary) }
+                        } else {
+                            Label("Valve's client components are installed", systemImage: "checkmark.circle")
+                            if MadeiraConfig.flag("MADEIRA_DOCK_CLIENT_RESEED", fallback: false) {
+                                Button("Repair Steam client (replace with the supported build)") { dock.reseedClient() }
+                            }
+                        }
                     } else if dock.preparing {
                         HStack(spacing: 12) { ProgressView(); Text(dock.progress).foregroundStyle(.secondary) }
                     } else {
@@ -205,7 +288,7 @@ struct MadeiraDockView: View {
                                 if !game.installed { Text("Not fully installed").font(.caption).foregroundStyle(.secondary) }
                             }
                         }
-                        .disabled(!game.installed || !dock.clientInstalled || !signIn.signedIn)
+                        .disabled(!game.installed || !dock.clientInstalled || !signIn.signedIn || dock.preparing)
                     }
                     Toggle("Smaller JIT pool (512 MB) for this launch", isOn: $dock.compactPool)
                 } header: { Text("Installed games") } footer: {
@@ -264,10 +347,14 @@ struct DockInstallRequestRows: View {
                         .font(.caption).foregroundStyle(.secondary)
                     Spacer()
                     Button("Cancel") { dock.setInstallRequest(appID, nil) }.font(.caption)
+                        .padItem("st-install-request-cancel", cornerRadius: 12, when: PadSettingsRows.on, inset: -6) { dock.setInstallRequest(appID, nil) }  // no row fill: it sits beside a Spacer
                 }
             } else {
                 Button("Record as done…") { confirmRecord = true }
+                    .padRow("st-record-done") { confirmRecord = true }
                 Button("Reset one-time installs…", role: .destructive) { confirmReset = true }
+                    .padRow("st-reset-installs") { confirmReset = true }
+
             }
         }
         .confirmationDialog("Record \(name)'s one-time installs as done?", isPresented: $confirmRecord, titleVisibility: .visible) {
