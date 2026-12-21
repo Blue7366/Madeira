@@ -28,7 +28,7 @@ struct XboxInstalledGame: Codable, Sendable {
 }
 
 struct XboxDownloadProgress: Equatable, Sendable {
-    enum Phase: Equatable, Sendable { case preparing, downloading, finishing }
+    enum Phase: String, Equatable, Sendable { case preparing, downloading, finishing }
     var phase: Phase = .preparing
     var doneBytes: UInt64 = 0
     var totalBytes: UInt64 = 0
