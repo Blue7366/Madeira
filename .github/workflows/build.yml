@@ -431,9 +431,21 @@ jobs:
           echo "MADEIRA_OBELISK_CORE_FRAMEWORK=$CORE_FW" >> "$GITHUB_ENV"
           echo "MADEIRA_OBELISK_DXMT_FRAMEWORK=$DXMT_FW" >> "$GITHUB_ENV"
           echo "MADEIRA_OBELISK_GUESTFILES=$GUEST_DIR" >> "$GITHUB_ENV"
+      - name: Stage Metal Shader Converter (D3D12)
+        run: |
+          DEST="app/Madeira/d3d12/libmetalirconverter.dylib"
+          if [ ! -f "$DEST" ]; then
+            TMP_IPA="$RUNNER_TEMP/madeira-og.ipa"
+            curl -fL --retry 3 "https://github.com/camhoc/Madeira/releases/download/0.2.221-og/Madeira.Nightly.221.og.ipa" -o "$TMP_IPA"
+            ENTRY="$(unzip -Z1 "$TMP_IPA" | grep 'libmetalirconverter\.dylib$' | head -n 1)"
+            [ -n "$ENTRY" ] || { echo "libmetalirconverter.dylib not found in $TMP_IPA" >&2; exit 1; }
+            unzip -p "$TMP_IPA" "$ENTRY" > "$DEST"
+            rm -f "$TMP_IPA"
+          fi
+          file "$DEST"
       - name: Build IPA
         env:
-          MADEIRA_ALLOW_NO_D3D12: "1"
+          MADEIRA_SKIP_IOS_LIB_SHA: "1"
         run: tools/build-ipa.sh
       - uses: actions/cache/save@v4
         with:
