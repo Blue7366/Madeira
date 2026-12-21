@@ -438,6 +438,7 @@ struct XboxSettingsSection: View {
         Section {
             if xbox.signedIn {
                 LabeledContent("Signed in as", value: xbox.accountName ?? "Xbox account")
+                LabeledContent("Subscription", value: xbox.subscriptionName ?? "None")
                 Button("Sign out of Xbox", role: .destructive) { confirmSignOut = true }
             } else {
                 Button { open(.xboxSignIn) } label: { Label("Sign in to Xbox", systemImage: "person.crop.circle.badge.plus") }

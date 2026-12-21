@@ -44,6 +44,11 @@ private struct XboxAccountPayload: Decodable {
     let username: String
 }
 
+private struct XboxLibraryPayload: Codable {
+    let subscription: String?
+    let items: [XboxOwnedGame]
+}
+
 private struct XboxManifestPayload: Decodable {
     let title: String
     let launchExe: String
@@ -58,6 +63,7 @@ private struct XboxManifestPayload: Decodable {
 
     @Published private(set) var signedIn = false
     @Published private(set) var accountName: String?
+    @Published private(set) var subscriptionName: String?
     @Published private(set) var owned: [XboxOwnedGame] = []
     @Published private(set) var installed: [String: XboxInstalledGame] = [:]
     @Published private(set) var refreshing = false
@@ -195,6 +201,7 @@ private struct XboxManifestPayload: Decodable {
         madeira_xodus_sign_out()
         signedIn = false
         accountName = nil
+        subscriptionName = nil
         owned = []
         libraryUpdated = nil
         try? FileManager.default.removeItem(at: Self.cacheURL)
@@ -230,8 +237,9 @@ private struct XboxManifestPayload: Decodable {
             }.value
 
             if let data = json.data(using: .utf8) {
-                let items = try JSONDecoder().decode([XboxOwnedGame].self, from: data)
-                owned = items
+                let payload = try JSONDecoder().decode(XboxLibraryPayload.self, from: data)
+                subscriptionName = payload.subscription
+                owned = payload.items
                 libraryUpdated = Date()
                 saveCache()
             }
@@ -412,14 +420,19 @@ private struct XboxManifestPayload: Decodable {
     // MARK: Persistence
 
     private func loadCache() {
-        guard let data = try? Data(contentsOf: Self.cacheURL),
-              let items = try? JSONDecoder().decode([XboxOwnedGame].self, from: data) else { return }
-        owned = items
+        guard let data = try? Data(contentsOf: Self.cacheURL) else { return }
+        if let payload = try? JSONDecoder().decode(XboxLibraryPayload.self, from: data) {
+            subscriptionName = payload.subscription
+            owned = payload.items
+        } else if let items = try? JSONDecoder().decode([XboxOwnedGame].self, from: data) {
+            owned = items
+        }
     }
 
     private func saveCache() {
         try? FileManager.default.createDirectory(at: Self.support, withIntermediateDirectories: true)
-        if let data = try? JSONEncoder().encode(owned) {
+        let payload = XboxLibraryPayload(subscription: subscriptionName, items: owned)
+        if let data = try? JSONEncoder().encode(payload) {
             try? data.write(to: Self.cacheURL, options: .atomic)
         }
     }
