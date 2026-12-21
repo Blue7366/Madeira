@@ -108,6 +108,7 @@ done
 if [ ${#FAILED[@]} -gt 0 ]; then
     printf 'FAIL %s\n' "${FAILED[@]}"
     echo "== ${#FAILED[@]} modules failed; nothing installed (log: $LOG) =="
+    tail -n 80 "$LOG" >&2
     exit 1
 fi
 

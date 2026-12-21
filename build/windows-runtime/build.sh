@@ -28,10 +28,17 @@ for arch in arm64ec aarch64; do
     X="$W/dxmt-$arch.ini"
     sed "s|@GLOBAL_SOURCE_ROOT@|$R|g" "$R/dxmt/build-$arch-win.txt" > "$X"
     # ntdll/winecrt0/dbghelp import libraries are produced by the Wine targets.
+    EXTRA_MESON=()
+    if [ "$arch" = arm64ec ]; then
+        # llvm-mingw 20260421's libmingwex.a(chpe.o) and Wine's libwinecrt0.a(arm64ec.o)
+        # both define __icall_helper_arm64ec when linking dxmt arm64ec DLLs.
+        EXTRA_MESON+=(-Dc_link_args=-Wl,--allow-multiple-definition -Dcpp_link_args=-Wl,--allow-multiple-definition)
+    fi
     if [ ! -f "$B/build.ninja" ]; then
         SDKROOT="$(xcrun --sdk macosx --show-sdk-path)" meson setup "$B" "$R/dxmt" \
             --cross-file "$X" --native-file "$R/dxmt/build-osx.txt" --buildtype release \
-            -Dwine_build_path="$W" -Dwine_builtin_dll=true -Denable_nvapi=true -Dbuild_macos_bridge=false
+            -Dwine_build_path="$W" -Dwine_builtin_dll=true -Denable_nvapi=true -Dbuild_macos_bridge=false \
+            "${EXTRA_MESON[@]}"
     fi
     SDKROOT="$(xcrun --sdk macosx --show-sdk-path)" meson compile -C "$B" -j "$JOBS"
     DEST="$R/app/Madeira/$arch-windows"
