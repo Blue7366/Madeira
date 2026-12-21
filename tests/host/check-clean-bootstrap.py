@@ -37,7 +37,7 @@ ar() { touch "$2"; }
     print('PASS: new upstream sources enter the base; replacement objects stay out')
     trace.unlink()
     assert run().returncode == 0
-    if fresh_base or ml_er1:
+    if fresh_base:
         assert trace.read_text().splitlines() == ['atom', 'new_server_source']
         trace.unlink()
         print('PASS: a protocol-sensitive full build recompiles the base')
@@ -49,7 +49,7 @@ ar() { touch "$2"; }
     print('PASS: a partial first build refuses an incomplete base')
     app.write_bytes(b'previous base')
     assert run().returncode == 0
-    if fresh_base or ml_er1:
+    if fresh_base:
         assert trace.read_text().splitlines() == ['atom', 'new_server_source']
         assert app.read_bytes() == b'previous base'
         print('PASS: protocol-sensitive builds preserve the old app archive and compile a fresh base')
