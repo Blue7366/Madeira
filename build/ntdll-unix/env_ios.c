@@ -2136,7 +2136,10 @@ static void init_peb( RTL_USER_PROCESS_PARAMETERS *params, void *module )
     }
     peb->ImageBaseAddress           = module;
     peb->ProcessParameters          = params;
-    peb->NumberOfProcessors         = madeira_reported_cpu_count();  /* ml1122; [cpu-identity-2]: one expression */
+    {
+        extern ULONG madeira_reported_cpu_count(void);
+        peb->NumberOfProcessors     = madeira_reported_cpu_count();  /* ml1122; [cpu-identity-2]: one expression */
+    }
     peb->OSMajorVersion             = 10;
     peb->OSMinorVersion             = 0;
     peb->OSBuildNumber              = 19045;
