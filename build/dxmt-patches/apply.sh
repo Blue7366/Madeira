@@ -16,7 +16,10 @@ shopt -s nullglob
 patches=("$R"/build/dxmt-patches/*.patch)
 # Nothing to do without patches (and bash 3.2 under set -u rejects "${patches[@]}" when empty).
 [ ${#patches[@]} -gt 0 ] || exit 0
+STAMP="$R/.dxmt-patches-stamp"
+WANT_STAMP="$( (git -C "$S" rev-parse HEAD; shasum -a 256 "${patches[@]}") 2>/dev/null | shasum -a 256 | cut -d' ' -f1 )"
 if [ "${1:-}" = --revert ]; then
+    rm -f "$STAMP"
     for ((i = ${#patches[@]} - 1; i >= 0; i--)); do
         p="${patches[$i]}"
         if git -C "$S" apply --reverse --check "$p" 2>/dev/null; then
@@ -24,6 +27,10 @@ if [ "${1:-}" = --revert ]; then
             echo "dxmt-patches: reverted $(basename "$p")"
         fi
     done
+    exit 0
+fi
+if [ -f "$STAMP" ] && [ "$(cat "$STAMP")" = "$WANT_STAMP" ] && ! git -C "$S" diff --quiet; then
+    echo "dxmt-patches: all ${#patches[@]} patches already applied"
     exit 0
 fi
 # Patches stack on the same files, so a lower one cannot be reverse-checked while a
@@ -57,3 +64,4 @@ for i in "${!patches[@]}"; do
         exit 1
     fi
 done
+printf '%s\n' "$WANT_STAMP" > "$STAMP"
