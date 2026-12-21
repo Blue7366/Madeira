@@ -4,10 +4,11 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::{CStr, CString, c_char, c_void};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
+use base64::Engine as _;
 use futures_util::{StreamExt, stream};
 use msixvc::streaming;
 use msixvc::xvd::{SegmentFile, XvdFile};
@@ -27,6 +28,8 @@ use xodus::models::soap;
 use xodus::models::xgameruntime::xuser::{MSATokenRequest, MSATokenResponse};
 use xodus::proto::xodus::XodusMessageType;
 use xodus::tokens::TokenManager;
+use xodus::tokens::backend::MemoryBackend;
+use xodus::tokens::store::{TokenBackend, TokenStoreError};
 
 const CLIENT_ID: &str = "000000004424da1f";
 const USER_AUTH_SCOPE: &str = "scope=service::user.auth.xboxlive.com::MBI_SSL&api-version=2.0";
@@ -40,10 +43,70 @@ pub type MadeiraXodusProgressCallback = extern "C" fn(
     status: *const c_char,
 );
 
+struct FileTokenBackend {
+    path: PathBuf,
+    map: Mutex<HashMap<String, String>>,
+}
+
+impl FileTokenBackend {
+    fn new(path: PathBuf) -> Self {
+        let map = std::fs::read(&path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<HashMap<String, String>>(&bytes).ok())
+            .unwrap_or_default();
+        Self {
+            path,
+            map: Mutex::new(map),
+        }
+    }
+
+    fn flush(&self, map: &HashMap<String, String>) -> Result<(), TokenStoreError> {
+        if let Some(parent) = self.path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let tmp = self.path.with_extension("json.tmp");
+        let bytes = serde_json::to_vec(map)?;
+        std::fs::write(&tmp, bytes)?;
+        std::fs::rename(&tmp, &self.path)?;
+        Ok(())
+    }
+}
+
+impl TokenBackend for FileTokenBackend {
+    fn get(&self, key: &str) -> Result<Option<Vec<u8>>, TokenStoreError> {
+        let guard = self.map.lock().unwrap();
+        match guard.get(key) {
+            Some(b64) => {
+                let decoded = base64::engine::general_purpose::STANDARD
+                    .decode(b64)
+                    .map_err(|e| TokenStoreError::Io(std::io::Error::other(e.to_string())))?;
+                Ok(Some(decoded))
+            }
+            None => Ok(None),
+        }
+    }
+
+    fn set(&self, key: &str, value: &[u8]) -> Result<(), TokenStoreError> {
+        let mut guard = self.map.lock().unwrap();
+        guard.insert(
+            key.to_string(),
+            base64::engine::general_purpose::STANDARD.encode(value),
+        );
+        self.flush(&guard)
+    }
+
+    fn remove(&self, key: &str) -> Result<(), TokenStoreError> {
+        let mut guard = self.map.lock().unwrap();
+        guard.remove(key);
+        self.flush(&guard)
+    }
+}
+
 struct XodusState {
     rt: Runtime,
     client: reqwest::Client,
     tokens: TokenManager,
+    backend: Arc<FileTokenBackend>,
     initialized: AtomicBool,
 }
 
@@ -129,7 +192,14 @@ pub extern "C" fn madeira_xodus_init(
         .build()
         .unwrap_or_else(|_| reqwest::Client::new());
 
-    let tokens = TokenManager::with_keychain_and_memory();
+    let token_path = cstr_opt(runtime_dir)
+        .map(|d| PathBuf::from(d).join("xodus-tokens.json"))
+        .unwrap_or_else(|| {
+            let home = cstr_opt(home_dir).unwrap_or_else(|| ".".to_string());
+            PathBuf::from(home).join("xodus-tokens.json")
+        });
+    let backend = Arc::new(FileTokenBackend::new(token_path));
+    let tokens = TokenManager::new(backend.clone(), Arc::new(MemoryBackend::default()));
 
     rt.block_on(async {
         xodus::tokens::device::ensure_device_credentials(&client, &tokens).await;
@@ -159,6 +229,7 @@ pub extern "C" fn madeira_xodus_init(
         rt,
         client,
         tokens,
+        backend,
         initialized: AtomicBool::new(true),
     });
 
@@ -179,6 +250,7 @@ pub extern "C" fn madeira_xodus_is_signed_in() -> i32 {
 struct AccountJson {
     puid: String,
     username: String,
+    gamertag: Option<String>,
 }
 
 #[unsafe(no_mangle)]
@@ -189,9 +261,17 @@ pub extern "C" fn madeira_xodus_account_json() -> *mut c_char {
     let Ok(user) = st.tokens.get_user() else {
         return std::ptr::null_mut();
     };
+    let gamertag = st
+        .backend
+        .get("xbox-gamertag")
+        .ok()
+        .flatten()
+        .and_then(|b| String::from_utf8(b).ok())
+        .filter(|s| !s.is_empty());
     let payload = AccountJson {
         puid: user.puid,
         username: user.username,
+        gamertag,
     };
     serde_json::to_string(&payload)
         .map(to_c_string)
@@ -202,6 +282,8 @@ pub extern "C" fn madeira_xodus_account_json() -> *mut c_char {
 pub extern "C" fn madeira_xodus_sign_out() {
     if let Ok(st) = state() {
         let _ = st.tokens.remove_persistent();
+        let _ = st.backend.remove("xbox-gamertag");
+        let _ = st.backend.remove("xbox-xuid");
     }
 }
 
@@ -327,6 +409,24 @@ pub extern "C" fn madeira_xodus_exchange_da_token(
                 set_err(error, format!("Failed to save user profile: {e}"));
                 return -1;
             }
+            // Fetch Xbox Gamertag & XUID right after login so UI shows Gamertag instead of email.
+            if let (Ok(Token::Legacy(dev_tok)), Ok(Token::Legacy(usr_tok))) =
+                (st.tokens.get_device_sts_token(), st.tokens.get_user_sts_token())
+            {
+                let xsts_live = st.rt.block_on(async {
+                    xodus::api::xbox::run(&st.client, dev_tok, usr_tok, "http://xboxlive.com").await
+                });
+                if let Ok(val) = serde_json::to_value(&xsts_live) {
+                    if let Some(xui) = val.get("DisplayClaims").and_then(|d| d.get("xui")).and_then(|x| x.as_array()).and_then(|a| a.first()) {
+                        if let Some(gtg) = xui.get("gtg").and_then(|v| v.as_str()) {
+                            let _ = st.backend.set("xbox-gamertag", gtg.as_bytes());
+                        }
+                        if let Some(xid) = xui.get("xid").and_then(|v| v.as_str()) {
+                            let _ = st.backend.set("xbox-xuid", xid.as_bytes());
+                        }
+                    }
+                }
+            }
             0
         }
         Err(e) => {
@@ -403,6 +503,27 @@ pub extern "C" fn madeira_xodus_fetch_library(
     };
 
     let result: Result<LibraryResponseJson, String> = st.rt.block_on(async {
+        let xsts_live = xodus::api::xbox::run(
+            &st.client,
+            dev_token.clone(),
+            user_token.clone(),
+            "http://xboxlive.com",
+        )
+        .await;
+        let mut xuid = String::new();
+        if let Ok(val) = serde_json::to_value(&xsts_live) {
+            if let Some(xui) = val.get("DisplayClaims").and_then(|d| d.get("xui")).and_then(|x| x.as_array()).and_then(|a| a.first()) {
+                if let Some(gtg) = xui.get("gtg").and_then(|v| v.as_str()) {
+                    let _ = st.backend.set("xbox-gamertag", gtg.as_bytes());
+                }
+                if let Some(xid) = xui.get("xid").and_then(|v| v.as_str()) {
+                    xuid = xid.to_string();
+                    let _ = st.backend.set("xbox-xuid", xid.as_bytes());
+                }
+            }
+        }
+        let live_auth_header = xodus::api::xbox::get_xsts_auth_header(xsts_live);
+
         let xsts = xodus::api::xbox::run(
             &st.client,
             dev_token,
@@ -428,66 +549,135 @@ pub extern "C" fn madeira_xodus_fetch_library(
                 })
         };
 
-        // 1. Owned Microsoft Store PC / Xbox games & subscriptions via Collections API
-        let coll_resp = st
+        let mut record_pid = |pid: String| {
+            if let Some((name, pc_eligible)) = match_gp_sub(&pid) {
+                if subscription_name.is_none() || pc_eligible {
+                    subscription_name = Some(name.to_string());
+                }
+                if pc_eligible {
+                    has_pc_gamepass = true;
+                }
+            } else if !pid.is_empty() {
+                owned_ids.insert(pid);
+            }
+        };
+
+        // 1a. Xbox Inventory API (owned games)
+        if let Ok(resp) = st
+            .client
+            .get("https://inventory.xboxlive.com/users/me/inventory?itemType=Game&availability=All&pageSize=200")
+            .header("Authorization", &auth_header)
+            .header("x-xbl-contract-version", "4")
+            .send()
+            .await
+        {
+            let status = resp.status();
+            if status.is_success() {
+                if let Ok(json) = resp.json::<serde_json::Value>().await {
+                    if let Some(items) = json.get("items").and_then(|v| v.as_array()) {
+                        for item in items {
+                            if let Some(pid) = item.get("productId").and_then(|v| v.as_str()) {
+                                record_pid(pid.to_string());
+                            }
+                        }
+                    }
+                }
+            } else {
+                eprintln!("[xbox-library] inventory HTTP {status}");
+            }
+        }
+
+        // 1b. Collections v8.0 publisherQuery (owned PC games & active Game Pass subscriptions)
+        if !xuid.is_empty() {
+            let body = serde_json::json!({
+                "beneficiaries": [{ "identityType": "xuid", "identityValue": xuid }],
+                "productTypes": ["Game", "Pass"],
+                "validityType": "Valid",
+                "includeDuplicates": false
+            });
+            if let Ok(resp) = st
+                .client
+                .post("https://collections.mp.microsoft.com/v8.0/collections/publisherQuery")
+                .header("Authorization", &auth_header)
+                .header("Content-Type", "application/json")
+                .json(&body)
+                .send()
+                .await
+            {
+                let status = resp.status();
+                if status.is_success() {
+                    if let Ok(parsed) = resp.json::<CollectionsResponse>().await {
+                        for item in parsed.items {
+                            if let Some(pid) = item.product_id {
+                                record_pid(pid);
+                            }
+                        }
+                    }
+                } else {
+                    eprintln!("[xbox-library] collections v8 publisherQuery HTTP {status}");
+                }
+            }
+        }
+
+        // 1c. Collections v7.0 b2bLicense fallback
+        if let Ok(resp) = st
             .client
             .post("https://collections.mp.microsoft.com/v7.0/collections/b2bLicense")
             .header("Authorization", &auth_header)
             .header("Content-Type", "application/json")
             .body(r#"{"validityType":"Valid","productTypes":["Game","Pass"]}"#)
             .send()
-            .await;
-
-        if let Ok(resp) = coll_resp {
+            .await
+        {
             if resp.status().is_success() {
                 if let Ok(parsed) = resp.json::<CollectionsResponse>().await {
                     for item in parsed.items {
                         if let Some(pid) = item.product_id {
-                            if let Some((name, pc_eligible)) = match_gp_sub(&pid) {
-                                if subscription_name.is_none() || pc_eligible {
-                                    subscription_name = Some(name.to_string());
-                                }
-                                if pc_eligible {
-                                    has_pc_gamepass = true;
-                                }
-                            } else {
-                                owned_ids.insert(pid);
-                            }
+                            record_pid(pid);
                         }
                     }
                 }
             }
         }
 
-        // Additional query: beneficiaries/me/products (owned games + active passes)
-        for ptype in ["Game", "Pass"] {
-            let ben_url = format!(
-                "https://collections.mp.microsoft.com/v7.0/beneficiaries/me/products?productType={ptype}"
+        // 1d. TitleHub PC title history (catches PC titles played/owned on the account)
+        if !xuid.is_empty() {
+            let url = format!(
+                "https://titlehub.xboxlive.com/users/xuid({xuid})/titles/titlehistory/decoration/ProductId"
             );
-            let ben_resp = st
+            if let Ok(resp) = st
                 .client
-                .get(&ben_url)
-                .header("Authorization", &auth_header)
+                .get(&url)
+                .header("Authorization", &live_auth_header)
+                .header("x-xbl-contract-version", "2")
+                .header("Accept-Language", "en-US")
                 .send()
-                .await;
-            if let Ok(resp) = ben_resp {
-                if resp.status().is_success() {
-                    if let Ok(parsed) = resp.json::<CollectionsResponse>().await {
-                        for item in parsed.items {
-                            if let Some(pid) = item.product_id {
-                                if let Some((name, pc_eligible)) = match_gp_sub(&pid) {
-                                    if subscription_name.is_none() || pc_eligible {
-                                        subscription_name = Some(name.to_string());
+                .await
+            {
+                let status = resp.status();
+                if status.is_success() {
+                    if let Ok(json) = resp.json::<serde_json::Value>().await {
+                        if let Some(titles) = json.get("titles").and_then(|v| v.as_array()) {
+                            for t in titles {
+                                let is_pc = t
+                                    .get("devices")
+                                    .and_then(|v| v.as_array())
+                                    .map(|devs| {
+                                        devs.iter().any(|d| {
+                                            matches!(d.as_str(), Some("PC") | Some("Win32"))
+                                        })
+                                    })
+                                    .unwrap_or(false);
+                                if is_pc {
+                                    if let Some(pid) = t.get("productId").and_then(|v| v.as_str()) {
+                                        record_pid(pid.to_string());
                                     }
-                                    if pc_eligible {
-                                        has_pc_gamepass = true;
-                                    }
-                                } else if ptype == "Game" {
-                                    owned_ids.insert(pid);
                                 }
                             }
                         }
                     }
+                } else {
+                    eprintln!("[xbox-library] titlehub HTTP {status}");
                 }
             }
         }
