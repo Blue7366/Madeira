@@ -432,6 +432,8 @@ jobs:
           echo "MADEIRA_OBELISK_DXMT_FRAMEWORK=$DXMT_FW" >> "$GITHUB_ENV"
           echo "MADEIRA_OBELISK_GUESTFILES=$GUEST_DIR" >> "$GITHUB_ENV"
       - name: Build IPA
+        env:
+          MADEIRA_ALLOW_NO_D3D12: "1"
         run: tools/build-ipa.sh
       - uses: actions/cache/save@v4
         with:
