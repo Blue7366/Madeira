@@ -143,7 +143,7 @@ diff --git a/FEXCore/Source/Utils/GuestCodeRead.cpp b/FEXCore/Source/Utils/Guest
 new file mode 100644
 --- /dev/null
 +++ b/FEXCore/Source/Utils/GuestCodeRead.cpp
-@@ -0,0 +1,71 @@
+@@ -0,0 +1,77 @@
 +// SPDX-License-Identifier: MIT
 +//
 +// MADEIRA fex-code-read-safe (rev fex-code-read-safe-1): port of MetalSharp FEX patch 0150 (Avery Felts / metalsharp,
@@ -159,6 +159,13 @@ new file mode 100644
 +#ifdef __arm64ec__
 +#pragma clang diagnostic ignored "-Winline-asm"
 +#endif
++#ifdef __APPLE__
++#define FEX_ASM_READ_BEGIN "_FEXGuestCodeReadBegin"
++#define FEX_ASM_READ_FAULT "_FEXGuestCodeReadFault"
++#else
++#define FEX_ASM_READ_BEGIN "FEXGuestCodeReadBegin"
++#define FEX_ASM_READ_FAULT "FEXGuestCodeReadFault"
++#endif
 +extern "C" {
 +// Positions inside Read, not functions.
 +extern const char FEXGuestCodeReadBegin[] __attribute__((visibility("hidden")));
@@ -168,33 +175,32 @@ new file mode 100644
 +// No stack use and x30 untouched throughout, so that HandleFault only has to move the PC.
 +// Only registers that ARM64EC code may use freely.
 +FEX_DEFAULT_VISIBILITY FEX_NAKED bool Read(void* Dst, const void* Src, size_t Size) {
-+  __asm volatile(R"(
-+    .globl FEXGuestCodeReadBegin;
-+    .globl FEXGuestCodeReadFault;
-+    FEXGuestCodeReadBegin:
-+      subs x2, x2, #16;
-+      b.lo 2f;
-+    1:
-+      ldp x4, x5, [x1], #16;
-+      stp x4, x5, [x0], #16;
-+      subs x2, x2, #16;
-+      b.hs 1b;
-+    2:
-+      adds x2, x2, #16;
-+      b.eq 4f;
-+    3:
-+      ldrb w4, [x1], #1;
-+      strb w4, [x0], #1;
-+      subs x2, x2, #1;
-+      b.ne 3b;
-+    4:
-+      mov w0, #1;
-+      ret;
-+    FEXGuestCodeReadFault:
-+      mov w0, #0;
-+      ret;
-+    )" ::
-+                   : "memory");
++  __asm volatile(
++      ".globl " FEX_ASM_READ_BEGIN ";\n"
++      ".globl " FEX_ASM_READ_FAULT ";\n"
++      FEX_ASM_READ_BEGIN ":\n"
++      "  subs x2, x2, #16;\n"
++      "  b.lo 2f;\n"
++      "1:\n"
++      "  ldp x4, x5, [x1], #16;\n"
++      "  stp x4, x5, [x0], #16;\n"
++      "  subs x2, x2, #16;\n"
++      "  b.hs 1b;\n"
++      "2:\n"
++      "  adds x2, x2, #16;\n"
++      "  b.eq 4f;\n"
++      "3:\n"
++      "  ldrb w4, [x1], #1;\n"
++      "  strb w4, [x0], #1;\n"
++      "  subs x2, x2, #1;\n"
++      "  b.ne 3b;\n"
++      "4:\n"
++      "  mov w0, #1;\n"
++      "  ret;\n"
++      FEX_ASM_READ_FAULT ":\n"
++      "  mov w0, #0;\n"
++      "  ret;\n" ::
++          : "memory");
 +}
 +
 +bool HandleFault(uint64_t* PC) {
