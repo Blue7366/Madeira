@@ -15,6 +15,9 @@ if [[ "${GITHUB_ACTIONS:-}" == true && -s "$REPO_ROOT/app/Madeira/libmadeira_xod
 fi
 
 cd "$BUILD_DIR"
+if ! command -v protoc >/dev/null 2>&1; then
+    brew install protobuf
+fi
 rustup target add "$TARGET"
 cargo build --release --target "$TARGET"
 cp "target/$TARGET/release/libmadeira_xodus.a" "$REPO_ROOT/app/Madeira/libmadeira_xodus.a"
