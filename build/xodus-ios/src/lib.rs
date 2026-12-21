@@ -407,14 +407,21 @@ pub extern "C" fn madeira_xodus_fetch_library(
 
         let mut owned_ids = HashSet::<String>::new();
         let mut gp_ids = HashSet::<String>::new();
+        let mut has_gamepass = false;
 
-        // 1. Owned Microsoft Store PC / Xbox games via Collections API
+        let is_gp_sub = |pid: &str| {
+            xodus::models::xbox::subscriptions::GAMEPASS_SUBS
+                .iter()
+                .any(|sub| sub.id.eq_ignore_ascii_case(pid))
+        };
+
+        // 1. Owned Microsoft Store PC / Xbox games & subscriptions via Collections API
         let coll_resp = st
             .client
             .post("https://collections.mp.microsoft.com/v7.0/collections/b2bLicense")
             .header("Authorization", &auth_header)
             .header("Content-Type", "application/json")
-            .body(r#"{"validityType":"All","productTypes":["Game"]}"#)
+            .body(r#"{"validityType":"Valid","productTypes":["Game","Pass"]}"#)
             .send()
             .await;
 
@@ -423,43 +430,58 @@ pub extern "C" fn madeira_xodus_fetch_library(
                 if let Ok(parsed) = resp.json::<CollectionsResponse>().await {
                     for item in parsed.items {
                         if let Some(pid) = item.product_id {
-                            owned_ids.insert(pid);
+                            if is_gp_sub(&pid) {
+                                has_gamepass = true;
+                            } else {
+                                owned_ids.insert(pid);
+                            }
                         }
                     }
                 }
             }
         }
 
-        // Fallback/additional query: beneficiaries/me/products
-        let ben_resp = st
-            .client
-            .get("https://collections.mp.microsoft.com/v7.0/beneficiaries/me/products?productType=Game")
-            .header("Authorization", &auth_header)
-            .send()
-            .await;
-        if let Ok(resp) = ben_resp {
-            if resp.status().is_success() {
-                if let Ok(parsed) = resp.json::<CollectionsResponse>().await {
-                    for item in parsed.items {
-                        if let Some(pid) = item.product_id {
-                            owned_ids.insert(pid);
+        // Additional query: beneficiaries/me/products (owned games + active passes)
+        for ptype in ["Game", "Pass"] {
+            let ben_url = format!(
+                "https://collections.mp.microsoft.com/v7.0/beneficiaries/me/products?productType={ptype}"
+            );
+            let ben_resp = st
+                .client
+                .get(&ben_url)
+                .header("Authorization", &auth_header)
+                .send()
+                .await;
+            if let Ok(resp) = ben_resp {
+                if resp.status().is_success() {
+                    if let Ok(parsed) = resp.json::<CollectionsResponse>().await {
+                        for item in parsed.items {
+                            if let Some(pid) = item.product_id {
+                                if is_gp_sub(&pid) {
+                                    has_gamepass = true;
+                                } else if ptype == "Game" {
+                                    owned_ids.insert(pid);
+                                }
+                            }
                         }
                     }
                 }
             }
         }
 
-        // 2. Game Pass PC catalog (if user wants to browse/install Game Pass titles)
-        let sigl_url = format!(
-            "https://catalog.gamepass.com/sigls/v2?id=fdd9e2a7-0fee-49f6-ad69-4354098401ff&language=en-US&market={mkt}"
-        );
-        if let Ok(resp) = st.client.get(&sigl_url).send().await {
-            if resp.status().is_success() {
-                if let Ok(entries) = resp.json::<Vec<SiglEntry>>().await {
-                    for entry in entries {
-                        if let Some(id) = entry.id {
-                            if !owned_ids.contains(&id) {
-                                gp_ids.insert(id);
+        // 2. Game Pass PC catalog — only fetched if the account has an active Game Pass subscription
+        if has_gamepass {
+            let sigl_url = format!(
+                "https://catalog.gamepass.com/sigls/v2?id=fdd9e2a7-0fee-49f6-ad69-4354098401ff&language=en-US&market={mkt}"
+            );
+            if let Ok(resp) = st.client.get(&sigl_url).send().await {
+                if resp.status().is_success() {
+                    if let Ok(entries) = resp.json::<Vec<SiglEntry>>().await {
+                        for entry in entries {
+                            if let Some(id) = entry.id {
+                                if !owned_ids.contains(&id) {
+                                    gp_ids.insert(id);
+                                }
                             }
                         }
                     }
