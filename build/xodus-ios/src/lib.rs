@@ -624,7 +624,7 @@ async fn resolve_content_id(
     client: &reqwest::Client,
     product: &str,
     market: &str,
-) -> Result<(String, String), String> {
+) -> Result<String, String> {
     let catalog = find_products_by_id(
         client,
         product.to_string(),
@@ -634,13 +634,6 @@ async fn resolve_content_id(
     .await
     .map_err(|e| format!("DisplayCatalog lookup failed: {e}"))?;
 
-    let title = catalog
-        .product
-        .localized_properties
-        .first()
-        .and_then(|p| p.product_title.clone())
-        .unwrap_or_else(|| product.to_string());
-
     for availability in &catalog.product.display_sku_availabilities {
         for package in &availability.sku.properties.packages {
             if package
@@ -649,7 +642,7 @@ async fn resolve_content_id(
                 .any(|dep| dep.platform_name == "Windows.Desktop")
             {
                 if let Some(cid) = &package.content_id {
-                    return Ok((cid.clone(), title));
+                    return Ok(cid.clone());
                 }
             }
         }
@@ -690,10 +683,10 @@ async fn fetch_package_details(
         .await
         .map_err(|e| format!("Invalid PackageResponse: {e}"))?;
 
-    if !pkg.package_found {
-        return Err("Package not found on Xbox Live".to_string());
+    match pkg {
+        PackageResponse::Found(details) => Ok(details),
+        PackageResponse::NotFound { .. } => Err("Package not found on Xbox Live".to_string()),
     }
-    pkg.package.ok_or_else(|| "Missing package details".to_string())
 }
 
 async fn fetch_splicense(
@@ -881,7 +874,7 @@ pub extern "C" fn madeira_xodus_install_game(
 
     let res: Result<InstallManifestJson, String> = st.rt.block_on(async {
         report(0, 0, "Resolving Xbox package...");
-        let (content_id, title) = resolve_content_id(&st.client, &pid, &mkt).await?;
+        let content_id = resolve_content_id(&st.client, &pid, &mkt).await?;
         let pkg = fetch_package_details(&st.client, &st.tokens, &content_id).await?;
         let file = pkg
             .package_files
@@ -1008,7 +1001,7 @@ pub extern "C" fn madeira_xodus_install_game(
 
         let launch_exe = find_launch_exe(out_path).unwrap_or_else(|| "gamelaunchhelper.exe".to_string());
         Ok(InstallManifestJson {
-            title,
+            title: String::new(),
             launch_exe,
             install_bytes: total_bytes,
         })
