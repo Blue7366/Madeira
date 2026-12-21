@@ -338,6 +338,13 @@ pub extern "C" fn madeira_xodus_exchange_da_token(
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+struct LibraryResponseJson {
+    subscription: Option<String>,
+    items: Vec<LibraryItemJson>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct LibraryItemJson {
     product_id: String,
     title: String,
@@ -395,7 +402,7 @@ pub extern "C" fn madeira_xodus_fetch_library(
         }
     };
 
-    let result: Result<Vec<LibraryItemJson>, String> = st.rt.block_on(async {
+    let result: Result<LibraryResponseJson, String> = st.rt.block_on(async {
         let xsts = xodus::api::xbox::run(
             &st.client,
             dev_token,
@@ -407,12 +414,18 @@ pub extern "C" fn madeira_xodus_fetch_library(
 
         let mut owned_ids = HashSet::<String>::new();
         let mut gp_ids = HashSet::<String>::new();
-        let mut has_gamepass = false;
+        let mut subscription_name: Option<String> = None;
+        let mut has_pc_gamepass = false;
 
-        let is_gp_sub = |pid: &str| {
+        let match_gp_sub = |pid: &str| -> Option<(&'static str, bool)> {
             xodus::models::xbox::subscriptions::GAMEPASS_SUBS
                 .iter()
-                .any(|sub| sub.id.eq_ignore_ascii_case(pid))
+                .find(|sub| sub.id.eq_ignore_ascii_case(pid))
+                .map(|sub| {
+                    // CFQ7TTC0K6L8 is legacy Console-only; all other tiers include PC games.
+                    let pc_eligible = !sub.id.eq_ignore_ascii_case("CFQ7TTC0K6L8");
+                    (sub.name, pc_eligible)
+                })
         };
 
         // 1. Owned Microsoft Store PC / Xbox games & subscriptions via Collections API
@@ -430,8 +443,13 @@ pub extern "C" fn madeira_xodus_fetch_library(
                 if let Ok(parsed) = resp.json::<CollectionsResponse>().await {
                     for item in parsed.items {
                         if let Some(pid) = item.product_id {
-                            if is_gp_sub(&pid) {
-                                has_gamepass = true;
+                            if let Some((name, pc_eligible)) = match_gp_sub(&pid) {
+                                if subscription_name.is_none() || pc_eligible {
+                                    subscription_name = Some(name.to_string());
+                                }
+                                if pc_eligible {
+                                    has_pc_gamepass = true;
+                                }
                             } else {
                                 owned_ids.insert(pid);
                             }
@@ -457,8 +475,13 @@ pub extern "C" fn madeira_xodus_fetch_library(
                     if let Ok(parsed) = resp.json::<CollectionsResponse>().await {
                         for item in parsed.items {
                             if let Some(pid) = item.product_id {
-                                if is_gp_sub(&pid) {
-                                    has_gamepass = true;
+                                if let Some((name, pc_eligible)) = match_gp_sub(&pid) {
+                                    if subscription_name.is_none() || pc_eligible {
+                                        subscription_name = Some(name.to_string());
+                                    }
+                                    if pc_eligible {
+                                        has_pc_gamepass = true;
+                                    }
                                 } else if ptype == "Game" {
                                     owned_ids.insert(pid);
                                 }
@@ -469,8 +492,8 @@ pub extern "C" fn madeira_xodus_fetch_library(
             }
         }
 
-        // 2. Game Pass PC catalog — only fetched if the account has an active Game Pass subscription
-        if has_gamepass {
+        // 2. Game Pass PC catalog — only fetched if the account has a PC-eligible Game Pass subscription
+        if has_pc_gamepass {
             let sigl_url = format!(
                 "https://catalog.gamepass.com/sigls/v2?id=fdd9e2a7-0fee-49f6-ad69-4354098401ff&language=en-US&market={mkt}"
             );
@@ -571,7 +594,10 @@ pub extern "C" fn madeira_xodus_fetch_library(
             }
         }
 
-        Ok(out)
+        Ok(LibraryResponseJson {
+            subscription: subscription_name,
+            items: out,
+        })
     });
 
     match result {
