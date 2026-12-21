@@ -161,7 +161,7 @@ with tempfile.TemporaryDirectory(prefix='madeira-app-link-') as folder:
         assert(!pthread_join(second, 0));
     }
     ''')
-        print('PASS Wine 11 exports follow guest TEB changes across threads; ALPC/input build inputs are present')
+            print('PASS Wine 11 exports follow guest TEB changes across threads; ALPC/input build inputs are present')
         else:
             print('PASS Wine 11 guest-state exports present (Wine-header probe skipped)')
 
