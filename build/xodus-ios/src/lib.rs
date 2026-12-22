@@ -1140,7 +1140,7 @@ pub extern "C" fn madeira_xodus_install_game(
                         offset: v.offset,
                         length: v.length,
                         data_hashs: vec![],
-                        keep_encrypted: v.keep_encrypted,
+                        keep_encrypted: false,
                     },
                 )
             })
